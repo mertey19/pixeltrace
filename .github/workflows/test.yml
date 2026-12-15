@@ -1,0 +1,38 @@
+name: PixelTrace checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - run: npm ci
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: npx playwright install --with-deps chromium
+      - name: Check the shipped binaries offline
+        run: npm run build && npm test
+      - name: Regenerate both ELF files and line tables
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          python3 -m venv .venv
+          .venv/bin/pip install -r scripts/requirements.txt
+          .venv/bin/python scripts/build_examples.py
+          cargo test --locked
+      - name: Check a source build through the browser
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.114 --locked
+          npm run wasm
+          npm run build
+          npm test
