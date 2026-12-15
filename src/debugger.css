@@ -543,7 +543,29 @@ kbd {
   width: 20px;
 }
 .patch-info {
-  font: 13px var(--mono);
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: 8px 14px;
+  font: 12px/20px var(--mono);
+  color: var(--muted);
+}
+.patch-info summary {
+  cursor: pointer;
+  color: var(--mint);
+}
+.patch-info ol {
+  margin: 0;
+  padding: 0;
+  max-height: 100px;
+  overflow-y: auto;
+}
+.patch-info li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+.patch-info li span:first-child {
   color: var(--mint);
 }
 .pair {
@@ -552,6 +574,18 @@ kbd {
   gap: var(--gap);
   flex: 1;
   min-height: 0;
+}
+/* Keep the two canvases aligned when one patch list expands. */
+@media (min-width: 911px) {
+  .pair {
+    grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+    row-gap: 0;
+  }
+  .pair > .result {
+    display: grid;
+    grid-template-rows: subgrid;
+    grid-row: span 5;
+  }
 }
 .result:first-child h2 svg {
   color: var(--gold);
@@ -807,7 +841,8 @@ kbd {
   .metrics dd {
     font-size: 16px;
   }
-  .compare-bar .patch-info {
+  .patch-info {
+    padding: 6px 10px;
     font-size: 11px;
   }
 }

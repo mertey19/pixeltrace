@@ -14,7 +14,7 @@ type Props = {
 }
 export function Inspector(props: Props) {
   const { state: s, drawer, setDrawer } = props
-  const delta = s.undone ?? s.register
+  const delta = s.undo ? s.undo.register : s.register
   const toggle = (d: Drawer) => setDrawer(drawer === d ? null : d)
   return (
     <div className="inspector">
@@ -47,7 +47,7 @@ export function Inspector(props: Props) {
       {!drawer && (
         <dl className="reg-brief">
           {[2, 10, 11, 12, 13, 14, 15, 16].map((i) => (
-            <div key={i} className={i === s.lastReg ? 'modified' : ''}>
+            <div key={i} className={i === delta?.index ? 'modified' : ''}>
               <dt>{s.info.abi[i]}</dt>
               <dd>{hex(s.regs[i], 8)}</dd>
             </div>
@@ -59,10 +59,9 @@ export function Inspector(props: Props) {
           <div className="reg-change">
             {delta ? (
               <>
-                {s.undone ? 'Undo' : 'Event'} #{delta.id} · {s.info.abi[delta.index]}{' '}
+                {s.undo ? 'Undo' : 'Event'} #{delta.id} · {s.info.abi[delta.index]}{' '}
                 <b>
-                  {hex(s.undone ? delta.value : delta.old, 8)} →{' '}
-                  {hex(s.undone ? delta.old : delta.value, 8)}
+                  {hex(s.undo ? delta.value : delta.old, 8)} → {hex(s.undo ? delta.old : delta.value, 8)}
                 </b>
               </>
             ) : (

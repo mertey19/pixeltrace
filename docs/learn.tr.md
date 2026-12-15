@@ -1,6 +1,6 @@
 # Aynı piksele iki yazma
 
-`harbor.elf` açıkken (63, 64) pikselini seç. **Write history** bölümünde iki satır var. İkisinin de adresi `0x1058`. Aralarında on komut var.
+`harbor.elf` içinde (63, 64) pikseline on komut arayla iki kez yazılıyor. **Write history** iki yazma için de aynı komut adresini gösteriyor.
 
 ```text
 Olay     PC       Komut           RAM         Eski   Yeni
@@ -10,7 +10,7 @@ Olay     PC       Komut           RAM         Eski   Yeni
 
 Burada iki ayrı adresle uğraşıyoruz. `0x1058`, döngüdeki komutun adresi. `0x1203F` ise komutun yazdığı bayt. Bir önceki rengi bulmak için PC tek başına yetmiyor. Hangi turdaki `sb` komutuna döneceğimizi olay numarası belirliyor.
 
-## On komut önce ne oldu?
+## Satırların çakıştığı adres
 
 Her piksel bir bayt. Ekran soldan sağa, yukarıdan aşağıya taranıyor. Koordinatlar sıfırdan başlıyor.
 
@@ -42,7 +42,7 @@ adres = 0x10000 + 0x203F = 0x1203F
 
 Sarı satırda `0x1058`, alttaki PC alanında ise `0x105C` görürsün. Sarı satır az önce çalıştı. PC sıradaki komutu gösteriyor.
 
-**Back** ile RAM'deki 241 tekrar 243 olur, PC de `0x1058`'e döner. Geçmişte yalnızca ilk yazma görünür. **Step** aynı komutu yeniden çalıştırır. Olay sayısı yine iki olmalı. Üçüncü bir satır çıksaydı iz motoru eski kaydı yeniden oynatırken bir kopyasını daha eklemiş olurdu.
+**Back** ile RAM'deki 241 tekrar 243 olur, PC de `0x1058`'e döner. `sb` yalnızca belleğe yazdığı için **Registers** panelinde **No register change** görünür. Bir adım daha geri gidince bu kez `a4`'ü artıran `addi` geri alınır. **Step** ile önce adresi artıran komutu, ardından yazmayı yeniden çalıştırabilirsin.
 
 ## RAM'de 128 yazarken fener neden hâlâ eğri?
 
@@ -73,7 +73,7 @@ ELF'in sembol tablosunda `framebuffer` için `0x10000`, `stride` için `0x8000` 
 
 Başlangıç kodu `sp`'yi `0x20000` yapıp `main`'i çağırıyor. `main` sonunda `jalr zero, 0(ra)`, `ra` içindeki `0x1010` adresine dönüyor. `zero`, `x0`'ın diğer adı. `jalr` normalde dönüş adresini hedef yazmaca kaydeder. `x0` yazılan değeri tutmadığı için burada yeni bir dönüş adresi saklanmıyor. Sıradaki `ebreak` emülatörü durduruyor.
 
-## Geri sarma ne kadar bellek istiyor?
+## Geri sarma maliyeti
 
 Her komutta 128 KiB RAM kopyalasaydık 61.938 olay için yalnızca RAM kopyaları yaklaşık 7,56 GiB tutardı. Oysa bu işlemcide bir komut en fazla bir genel amaçlı yazmacı veya dört bellek baytını değiştiriyor.
 
@@ -84,9 +84,3 @@ Uzak bir zamana gitmek için her 4.096 olayda bir RAM ve yazmaçlar kaydediliyor
 [Örnek ölçümde](architecture.md#native-measurement) iz 5.416.928 bayt tuttu. Yerel Rust derlemesinde tüm izi adım adım geri almanın medyanı 99,3 µs, rastgele bir ana gitmenin medyanı 24,3 µs çıktı. Bu süreler tarayıcıda yeniden çizimi kapsamıyor.
 
 **Branches** ekranı her dalın canlı makinesiyle birlikte ayırdığı tampon kapasitesini gösterir. Bu yüzden oradaki değer, yalnızca kaydedilen olayların ve kullanılan kontrol noktalarının mantıksal boyutunu ölçen kıyaslamadan farklıdır. Bellek sınırları oturum başına ana dal dahil dört dal ve toplam 500.000 kayıt, dal başına ise 250.000 kayıttır.
-
-## Üç küçük deney
-
-1. `stride` değerini 126 yaparsan kaç adres iki kez yazılır? Önce ilk iki satırın adres aralıklarını kâğıda çiz. Sonra **Multiple writes** sayısıyla tahminini karşılaştır.
-2. `repeat.elf` içindeki (42, 17) pikseline bir **Watchpoint** koy. İkinci durakta **Back**'e basınca renk aynı kaldığı halde hangi bilgiler değişiyor?
-3. `harbor.elf` içinde (127, 95) pikselini seç. İlk çalışmada bu adrese hiç yazılmamış. Yine de ekranda bir renk görüyorsun. RAM'in ilk değeriyle paletin ilk rengini karşılaştır.

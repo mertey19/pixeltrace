@@ -71,7 +71,9 @@ Each branch has a 250,000-event limit. The [branch manager](../src/Branches.ts) 
 
 EBREAK halts instruction execution. When the next recorded event is a debugger edit, the run result stays pending until that edit has been replayed within the event budget. The CPU stays halted throughout. This also works when the halt is exactly the last event of a batch. A debugger write bypasses CPU watchpoints and write indexes.
 
-The heatmap returns one byte per pixel from the Rust indexes, capped at two. The counts come from the full histories at the cursor. The browser pages individual write records in groups of 128. The register drawer compares the current register with the previous value in the delta. On undo it shows the reverse transition. Neither x0 nor unchanged values appear as changes.
+The heatmap returns one byte per pixel from the Rust indexes, capped at two. The counts come from the full histories at the cursor. The browser pages individual write records in groups of 128. The [bridge](../core/bridge.rs) reports a register delta only when a register other than x0 changes value. Before moving the cursor back, the worker saves the delta of the event being undone. A store has no register delta, even if the preceding instruction changed a register. Both register views use the same selection.
+
+Each comparison reads the final frame and the ordered patch list from the same engine, then restores its cursor. A fork inherits only the edits up to its fork point. Two siblings can have the same patch event number and different values.
 
 The timing control saves the original cursor, forks once before the stride read and once after it, releases each temporary engine after obtaining its result and restores the original cursor even on failure. These trials leave user branches untouched.
 
@@ -135,3 +137,7 @@ npm run test:dev
 ```
 
 `npm run verify` runs the Rust suite, type-checks the frontend, builds [the portable HTML](../scripts/portable.mjs) and runs [Playwright](../tests/debugger.spec.ts) offline. The tests compare the original canvas against a separate WASM execution and the patched canvas against the raw raster, hashing all RGBA bytes. `npm run test:dev` checks the worker through Vite on loopback.
+
+## Recording the demo
+
+Run `npm run demo` after `npm run build`. Playwright records the offline HTML. Install the browser and recording tools with `npx playwright install chromium`. Set `FFMPEG` to an H.264-capable FFmpeg executable or put it on PATH. The script saves WebM when FFmpeg is unavailable.

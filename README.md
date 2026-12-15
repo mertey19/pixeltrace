@@ -1,14 +1,14 @@
 # PixelTrace
 
-A RISC-V debugger that lets you click a pixel and step back to the instruction that drew it.
+PixelTrace is a browser debugger for RV32I programs. Click a pixel to find every instruction that wrote to it, then step back through the program one instruction at a time.
 
 ![The harbor running with a 127-byte stride. Two stores to pixel (63, 64) point to the same line in harbor.c.](docs/images/debugger.png)
 
-[Watch the offline walkthrough](docs/media/PixelTrace.mp4) · [Run the same steps in Turkish](docs/demo.tr.md)
+[Video](docs/media/PixelTrace.mp4) · [Architecture](docs/architecture.md) · [Türkçe demo](docs/demo.tr.md) · [Teknik notlar](docs/learn.tr.md)
 
 ## Run locally
 
-The frontend uses Node.js 24 and npm.
+Use Node.js 24 and npm.
 
 ```sh
 npm ci
@@ -29,21 +29,15 @@ event     PC       instruction    address   palette index    source (x, y)
 41945     0x1058   sb a7, 0(a6)   0x1203F   243 → 241        (  0, 65)
 ```
 
-Choose **Jump to write** on the second row, then press **Back**. The pixel turns light blue again. The PC returns to `0x1058`, ready to repeat the store.
+Choose **Jump to write** on the second row and press **Back**. The pixel turns light blue again. The PC returns to `0x1058`. All 32 registers keep their values because `sb` only wrote to RAM.
 
 To straighten the lighthouse, choose **Find stride read** → **Before load**. In RAM, change `127` to `128` and click **Fork & run**.
 
 ![The same ELF before and after changing stride in RAM](docs/images/comparison.png)
 
-Try the same edit one instruction later. Click **Inspect** on the original frame, choose **Find stride read** and open **RAM** directly. Change the value to 128 and fork again. Both runs draw the same crooked lighthouse. By the time you edit RAM, the loop already has its copy of `stride` in register `a0`.
+Open **Patch before vs after** to see why the timing matters. The early patch changes 9,210 pixels and the frame matches [harbor.bin](programs/harbor.bin) byte for byte. One instruction later, the loop already has 127 in register `a0`. Writing 128 to RAM at that point changes zero pixels.
 
-## Follow the writes
-
-**Write heatmap** groups pixels by the number of CPU stores up to the selected event. On the original frame, 95 pixels are untouched, 12,098 have one write, and 95 have two. Try **Back** on the second store. The heatmap and the history both lose a write even if the two stores have the same value. RAM patches never add a store.
-
-Open **Registers** to see the previous and new value for the selected instruction. After **Back**, the arrow shows what was restored. A patch that changes an instruction removes its C location until the original bytes return. Recorded stores keep the instruction they executed.
-
-**Patch before vs after** runs two temporary copies of the original harbor trace. Both finish with 128 in RAM. Only the early edit changes the loaded value. It changes 9,210 pixels and reproduces every byte of [harbor.bin](programs/harbor.bin). The late edit changes zero pixels. **Pixel diff** compares the two final frames, independently of write counts.
+**Write heatmap** counts stores up to the selected event. In the original frame, 95 pixels have two writes and 95 have none. **Pixel diff** compares the final colors of two frames. You can see the distinction in `repeat.elf`, where both stores write 255 to pixel (42, 17). Undoing the second store changes the count without changing the color.
 
 ## Stepping back
 
@@ -51,7 +45,7 @@ The [Rust interpreter](core/cpu.rs) runs in a [Web Worker](src/worker.ts). It lo
 
 Each step saves the previous PC, stop state and any register or memory changes. **Back** restores those values. Dragging the timeline over a longer distance uses [checkpoints and replay](core/trace.rs). A RAM edit creates a branch with its own history.
 
-In `repeat.elf`, both stores write 255 to pixel (42, 17). Jump to the second write and press **Back**. The pixel stays white, but the write count drops from two to one.
+**Registers** shows the change made by the selected instruction. **Back** reverses the arrow. If you edit instruction bytes in RAM, the debugger hides the C line for that instruction until its original bytes return.
 
 ## Try another program
 
@@ -66,7 +60,9 @@ Try [tiles.elf](programs/tiles.elf) with or without [tiles.json](programs/tiles.
 
 ### Compare several experiments
 
-Each **Fork & run** copies the current prefix into a new branch. Open **Branches** by the timeline to rename or remove experiments, inspect parent events, RAM edits and trace buffer costs, or choose two runs for **Compare pair**. The branch selector restores each cursor. **Inspect** opens the chosen frame at its final recorded event. The original branch cannot be renamed or deleted. All branches live in memory until you load a new program or reload the page.
+**Fork & run** copies the trace up to the current event and applies the RAM edit on a new branch. In **Branches**, pick two runs and choose **Compare pair**. Each frame lists its own patches in order, including any inherited from its parent. Expand the list to see the event, address, byte width and values.
+
+Switching branches restores the cursor. **Inspect** opens the selected branch at its last event. The original branch is read-only. Loading another ELF or reloading the page clears the session.
 
 ## Tests and limits
 
@@ -83,8 +79,4 @@ Install Chromium once with `npx playwright install chromium` if needed. On Windo
 
 PixelTrace runs one freestanding RV32I core. It stops on ECALL, EBREAK, invalid instructions and misaligned or out-of-bounds accesses. There is no OS, standard library, compressed instruction decoder, hardware multiply or floating point. Each branch has a 250,000-event cap. A session holds up to four branches and 500,000 stored events, including copied prefixes.
 
-The static build uses the `/pixeltrace/` base path. Run `npm run test:pages` to serve it on loopback and verify the worker. The [manual workflow](.github/workflows/pages.yml) requires GitHub Pages configured for Actions. Building locally does not deploy anything.
-
-To record the walkthrough, run `npm run demo` after building. Playwright captures a real offline session. Install the Playwright Chromium and FFmpeg dependencies first. Set `FFMPEG` to the path to an H.264-capable FFmpeg executable or put it on PATH. Without an encoder the script saves WebM.
-
-[Architecture and benchmarks](docs/architecture.md) · [Rebuilding the binaries](docs/architecture.md#rebuilding-the-binaries) · [Türkçe teknik notlar](docs/learn.tr.md) · [Demo](docs/demo.tr.md) · [V2 test report in Turkish](docs/validation.tr.md)
+The static build runs under `/pixeltrace/`. [Pages deployment](.github/workflows/pages.yml) is manual. For the Rust and C toolchains, see [Rebuilding the binaries](docs/architecture.md#rebuilding-the-binaries).

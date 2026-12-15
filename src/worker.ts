@@ -36,7 +36,7 @@ let running = false,
 let brk: number | null = null,
   watch: number | null = null,
   reason: string | null = null
-let undone: View['register'] = null
+let undo: Snapshot['undo'] = null
 type Pair = { left: Branch; right: Branch }
 let pending: Pair | undefined
 const active = () => branches.entry().engine
@@ -88,7 +88,7 @@ function send(action: Snapshot['action'], pair?: Pair, error?: string) {
     heat: engine.heatmap(),
     frame: engine.frame(),
     info,
-    undone,
+    undo,
     program,
     filename,
     session,
@@ -153,7 +153,7 @@ function install(next: Engine, source: Program, name: string) {
   pixel = program === 'harbor' ? guidePixel : program === 'repeat' ? 17 * 128 + 42 : 0
   memory = info.stride ?? info.screen + pixel
   historySkip = 0
-  brk = watch = reason = undone = null
+  brk = watch = reason = undo = null
   pending = undefined
   running = true
   batch(true)
@@ -170,12 +170,6 @@ function handle(cmd: Exclude<Command, { type: 'import' }>) {
     const next = cmd.program === 'harbor' ? new Engine(harbor, harborMap) : new Engine(repeat, repeatMap)
     return install(next, cmd.program, cmd.program + '.elf')
   }
-  if (
-    !['select', 'points', 'inspect', 'compare', 'timing', 'return', 'rename', 'history'].includes(
-      cmd.type,
-    )
-  )
-    undone = null
   if (!['history', 'inspect', 'rename', 'points'].includes(cmd.type)) historySkip = 0
   if (cmd.type === 'select') pixel = cmd.pixel
   else if (cmd.type === 'inspect') memory = cmd.address
@@ -200,6 +194,7 @@ function handle(cmd: Exclude<Command, { type: 'import' }>) {
     const e = active()
     const resume = reason === 'Breakpoint'
     reason = null
+    undo = null
     switch (cmd.type) {
       case 'run':
         if (e.finished()) e.seek(0)
@@ -208,7 +203,8 @@ function handle(cmd: Exclude<Command, { type: 'import' }>) {
       case 'pause':
         break
       case 'back':
-        undone = inspect().register
+        // A store still counts as an undo when its register delta is null.
+        undo = { register: inspect().register }
         e.back()
         break
       case 'step':

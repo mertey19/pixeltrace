@@ -91,7 +91,7 @@ export type Compare = { original: Result; experiment: Result; left: BranchInfo; 
 export type Snapshot = View & {
   info: Info
   heat: Uint8Array
-  undone: View['register']
+  undo: { register: View['register'] } | null
   timing?: { original: Result; before: Result; after: Result }
   program: Program
   filename: string

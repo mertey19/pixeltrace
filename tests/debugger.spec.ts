@@ -661,3 +661,269 @@ test('the guide can restart from repeat and program tools fit a phone', async ({
   await button(page, 'Close workspace').click()
   await expect(page.locator('.guide')).toContainText('Write history')
 })
+
+async function noRegisterChange(page: Page) {
+  await expect(page.locator('.reg-change')).toHaveText('No register change')
+  await expect(page.locator('.registers .modified')).toHaveCount(0)
+}
+
+test('Back, Step and Seek report the register transition in the direction travelled', async ({
+  page,
+}) => {
+  await open(page)
+  const ref = new Engine(read('programs/harbor.elf'), '')
+  const readId = full.read!.id
+  const abi: string[] = JSON.parse(ref.info()).abi
+  const registers = button(page, 'Registers')
+  function regsAt(time: number) {
+    ref.seek(time)
+    return (JSON.parse(ref.view(0, 0)) as View).regs
+  }
+  async function check(time: number, undo = false) {
+    await expect(event(page)).toHaveValue(fmt(time))
+    const from = regsAt(time + (undo ? 1 : -1))
+    const to = regsAt(time)
+    const i = to.findIndex((value, index) => value !== from[index])
+    if (i === -1) return noRegisterChange(page)
+    expect(i).toBeGreaterThan(0)
+    const label = undo ? `Undo #${time + 1}` : `Event #${time}`
+    await expect(page.locator('.reg-change')).toHaveText(
+      `${label} · ${abi[i]} ${hex(from[i], 8)} → ${hex(to[i], 8)}`,
+    )
+    await expect(page.locator('.registers .modified strong')).toHaveText(hex(to[i], 8))
+  }
+  try {
+    ref.run(full.end, 0xffffffff, 0xffffffff, false)
+    await button(page, 'Find stride read').click()
+    await registers.click()
+    await check(readId)
+    await button(page, 'Back').click()
+    await check(readId - 1, true)
+    await registers.click()
+    const loaded = regsAt(readId)
+    const dest = regsAt(readId - 1).findIndex((value, i) => value !== loaded[i])
+    await expect(page.locator('.reg-brief .modified dt')).toHaveText(abi[dest])
+    await registers.click()
+    await button(page, 'Back').click()
+    await check(readId - 2, true)
+    for (const time of [readId - 1, readId]) {
+      await button(page, 'Step').click()
+      await check(time)
+    }
+    await button(page, 'Back').click()
+    await check(readId - 1, true)
+    await seek(page, readId)
+    await check(readId)
+    await button(page, 'Reset').click()
+    await expect(event(page)).toHaveValue('0')
+    await noRegisterChange(page)
+    await button(page, 'Run').click()
+    await expect(page.locator('.status')).toHaveText('EBREAK')
+    await noRegisterChange(page)
+  } finally {
+    ref.free()
+  }
+})
+
+test('undoing same-value and x0 writes does not highlight a preceding instruction', async ({ page }) => {
+  await open(page)
+  await button(page, 'Registers').click()
+  const ref = new Engine(read('programs/harbor.elf'), '')
+  try {
+    // The startup code materializes the aligned stack pointer, then adds zero.
+    let same = 0
+    while (ref.time() < full.read!.id) {
+      ref.step()
+      const view: View = JSON.parse(ref.view(0, 0))
+      if (view.code.find((i) => i.pc === view.lastPc)?.asm === 'addi sp, sp, 0') {
+        same = view.time
+        break
+      }
+    }
+    expect(same).toBeGreaterThan(0)
+    ref.run(full.end, 0xffffffff, 0xffffffff, false)
+    ref.back()
+    const ret: View = JSON.parse(ref.view(0, 0))
+    expect(ret.code.find((i) => i.pc === ret.lastPc)?.asm).toMatch(/^jalr zero,/)
+    for (const time of [same, ret.time]) {
+      await seek(page, time)
+      await noRegisterChange(page)
+      await button(page, 'Back').click()
+      await expect(event(page)).toHaveValue(fmt(time - 1))
+      await noRegisterChange(page)
+      await button(page, 'Step').click()
+      await expect(event(page)).toHaveValue(fmt(time))
+      await noRegisterChange(page)
+    }
+  } finally {
+    ref.free()
+  }
+})
+
+test('undoing a RAM patch restores memory without replaying the load into a register', async ({
+  page,
+}) => {
+  await open(page)
+  const readId = full.read!.id
+  await button(page, 'Find stride read').click()
+  await button(page, 'RAM').click()
+  await patch(page)
+  await button(page, 'Debugger').click()
+  await seek(page, readId + 1)
+  await button(page, 'Registers').click()
+  await noRegisterChange(page)
+  await button(page, 'Back').click()
+  await expect(event(page)).toHaveValue(fmt(readId))
+  await noRegisterChange(page)
+  await button(page, 'RAM').click()
+  await expect(page.getByLabel('RAM value')).toHaveValue(String(full.read!.value))
+  await button(page, 'Registers').click()
+  await noRegisterChange(page)
+  const branch = page.getByLabel('Branch', { exact: true })
+  await branch.selectOption('Original')
+  await expect(event(page)).toHaveValue(fmt(full.end))
+  await branch.selectOption('Experiment')
+  await expect(event(page)).toHaveValue(fmt(readId))
+  await button(page, 'Registers').click()
+  await expect(page.locator('.reg-change')).toContainText('Event #' + readId)
+  await button(page, 'Step').click()
+  await expect(event(page)).toHaveValue(fmt(readId + 1))
+  await noRegisterChange(page)
+  await button(page, 'RAM').click()
+  await expect(page.getByLabel('RAM value')).toHaveValue('128')
+})
+
+test('undoing a pixel store leaves all registers unchanged in both panels', async ({ page }) => {
+  await open(page)
+  await pixel(page, 63, 64)
+  await page.getByTestId('write').last().click()
+  await expect(event(page)).toHaveValue(fmt(last.id))
+  await button(page, 'Registers').click()
+  await noRegisterChange(page)
+  const values = page.locator('.registers strong')
+  const before = await values.allTextContents()
+  expect(before).toHaveLength(32)
+  await button(page, 'Back').click()
+  await expect(event(page)).toHaveValue(fmt(last.id - 1))
+  await expect(page.getByTestId('write')).toHaveCount(1)
+  await expect(values).toHaveText(before)
+  await noRegisterChange(page)
+  await button(page, 'Registers').click()
+  await expect(page.locator('.reg-brief .modified')).toHaveCount(0)
+})
+
+async function comparePair(page: Page, left: string, right: string) {
+  await button(page, 'Manage branches').click()
+  await page.getByLabel('Left branch').selectOption({ label: left })
+  await page.getByLabel('Right branch').selectOption({ label: right })
+  await button(page, 'Compare pair').click()
+  await expect(page.locator('.pair .result h2')).toHaveText([left, right])
+}
+
+test('sibling branches show both stride patches in the selected order', async ({ page }) => {
+  await open(page)
+  const stride = hex(JSON.parse(engine.info()).stride)
+  const old = full.read!.value
+  const changes = [old + 1, old - 1]
+  for (const value of changes) {
+    await button(page, 'Find stride read').click()
+    await button(page, 'Before load').click()
+    await expect(page.getByLabel('RAM value')).toHaveValue(String(old))
+    await page.getByLabel('RAM value').fill(String(value))
+    await button(page, 'Fork & run').click()
+    await page.locator('.result').first().getByRole('button', { name: 'Inspect' }).click()
+    await expect(page.getByLabel('Branch', { exact: true })).toHaveValue('Original')
+  }
+  const names = ['Experiment', 'Experiment 2']
+  for (const [left, right] of [
+    [0, 1],
+    [1, 0],
+  ]) {
+    await comparePair(page, names[left], names[right])
+    await expect(page.locator('.pair .result')).toContainText(
+      [left, right].map((i) => `RAM ${stride} · ${old} → ${changes[i]}`),
+    )
+    await button(page, 'Debugger').click()
+  }
+})
+
+test('renamed branches retain inherited patches and widths on desktop and mobile', async ({ page }) => {
+  await open(page)
+  const { stride, screen } = JSON.parse(engine.info())
+  const left = page.locator('.pair .result').first()
+  const right = page.locator('.pair .result').last()
+  const read = full.read!
+  const parent = 'Aligned output'
+  const child = 'Single pixel and stride edit'
+  async function rename(name: string) {
+    await button(page, 'Manage branches').click()
+    const item = page.locator('.branch-item').last()
+    await item.getByLabel('Branch name').fill(name)
+    await item.getByRole('button', { name: 'Rename' }).click()
+    await expect(item.locator('.branch-title b')).toHaveText(name)
+    await button(page, 'Close workspace').click()
+  }
+  await button(page, 'Find stride read').click()
+  await button(page, 'Before load').click()
+  await patch(page)
+  const inherited = [`RAM ${hex(stride)} · ${read.value} → 128`, `#${fmt(read.id)} · 4 B`]
+  await expect(left.locator('.patch-info')).toHaveText('No RAM patches')
+  await expect(right.locator('.patch-info li span')).toHaveText(inherited)
+  await button(page, 'Debugger').click()
+  await rename(parent)
+
+  const end = Number(await page.getByLabel('Execution timeline').getAttribute('max'))
+  const old = raw[full.pixel]
+  const next = old ^ 255
+  await button(page, 'RAM').click()
+  await button(page, 'Pixel').click()
+  await expect(page.getByLabel('RAM value')).toHaveValue(String(old))
+  await page.getByLabel('RAM value').fill(String(next))
+  await button(page, 'Fork & run').click()
+  await expect(left.locator('h2')).toHaveText(parent)
+  await expect(right.locator('summary')).toHaveText('2 RAM patches')
+  await button(page, 'Debugger').click()
+  await button(page, 'RAM').click()
+  await button(page, 'stride').click()
+  await page.getByLabel('Width').selectOption('2')
+  await expect(page.getByLabel('RAM value')).toHaveValue('128')
+  await page.getByLabel('RAM value').fill('512')
+  await button(page, 'Fork & run').click()
+  await expect(right.locator('summary')).toHaveText('3 RAM patches')
+  await button(page, 'Debugger').click()
+  await rename(child)
+  const history = [
+    ...inherited,
+    `RAM ${hex(screen + full.pixel)} · ${old} → ${next}`,
+    `#${fmt(end + 1)} · 1 B`,
+    `RAM ${hex(stride)} · 128 → 512`,
+    `#${fmt(end + 2)} · 2 B`,
+  ]
+  for (const mobile of [false, true]) {
+    const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 960 }
+    await page.setViewportSize(viewport)
+    await comparePair(page, mobile ? child : parent, mobile ? parent : child)
+    const [one, many] = mobile ? [right, left] : [left, right]
+    await expect(one.locator('.patch-info li span')).toHaveText(inherited)
+    await expect(many.locator('.patch-info ol')).toBeHidden()
+    await many.locator('summary').click()
+    await expect(many.locator('ol')).toBeVisible()
+    await expect(many.locator('li span')).toHaveText(history)
+    await expect(page.getByTestId('changed')).toHaveText('1 pixel changed')
+    await button(page, 'Pixel diff').click()
+    await expect(page.getByText('Changed pixels in pink')).toBeVisible()
+    await expect(many.locator('li span')).toHaveText(history)
+    const widths = await page
+      .locator('body, .comparison, .result, .patch-info, .patch-info ol')
+      .evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth))
+    expect(Math.max(...widths)).toBe(0)
+    const frames = await page
+      .locator('.pair canvas')
+      .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width))
+    expect(frames[0]).toBeGreaterThan(0)
+    expect(frames[0]).toBe(frames[1])
+    await many.locator('summary').click()
+    await expect(many.locator('ol')).toBeHidden()
+    await button(page, 'Debugger').click()
+  }
+})
