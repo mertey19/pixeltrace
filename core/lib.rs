@@ -1,4 +1,5 @@
 //! PixelTrace RV32I machine and time-travel debugger.
+pub mod bridge;
 pub mod cpu;
 #[cfg(test)]
 mod cpu_tests;
