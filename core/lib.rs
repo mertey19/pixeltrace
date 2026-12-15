@@ -1,3 +1,5 @@
 //! PixelTrace RV32I machine and time-travel debugger.
 pub mod cpu;
+#[cfg(test)]
+mod cpu_tests;
 pub mod isa;
