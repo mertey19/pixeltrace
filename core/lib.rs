@@ -5,3 +5,5 @@ mod cpu_tests;
 pub mod elf;
 pub mod isa;
 pub mod trace;
+#[cfg(test)]
+mod trace_tests;
