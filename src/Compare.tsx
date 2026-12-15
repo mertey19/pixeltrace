@@ -15,12 +15,12 @@ export function Comparison({
   const [pixel, setPixel] = useState(initial)
   const [diff, setDiff] = useState(false)
   const { original, experiment } = data
-  const patch = experiment.patches.at(-1)!
+  const patch = experiment.patches.at(-1) ?? original.patches.at(-1)
   const changed = original.frame.reduce((n, c, i) => n + Number(c !== experiment.frame[i]), 0)
   return (
     <main className="comparison">
       <div className="compare-bar">
-        <button className="subtle" onClick={() => close('Experiment')}>
+        <button className="subtle" onClick={() => close(data.right.id)}>
           <ArrowLeft />
           Debugger
         </button>
@@ -30,7 +30,11 @@ export function Comparison({
         </h1>
         <div className="grow" />
         <span className="patch-info">
-          RAM {hex(patch.addr)} · {patch.old} → {patch.value}
+          {patch && (
+            <>
+              RAM {hex(patch.addr)} · {patch.old} → {patch.value}
+            </>
+          )}
         </span>
         <button className="subtle" aria-pressed={diff} onClick={() => setDiff(!diff)}>
           <Layers />
@@ -40,17 +44,18 @@ export function Comparison({
       <div className="pair">
         {(['Original', 'Experiment'] as const).map((branch) => {
           const base = branch === 'Original'
+          const side = base ? data.left : data.right
           const r = base ? original : experiment
           return (
             <section className="panel result" key={branch}>
               <div className="bar">
                 <h2>
                   <GitBranch />
-                  {branch}
+                  {side.name}
                 </h2>
                 {r.strideValue !== null && <span className="mono">stride = {r.strideValue}</span>}
                 <span className="grow" />
-                <button className="quiet" onClick={() => close(branch)}>
+                <button className="quiet" onClick={() => close(side.id)}>
                   Inspect <ArrowRight />
                 </button>
               </div>
@@ -59,7 +64,7 @@ export function Comparison({
                   frame={r.frame}
                   pixel={pixel}
                   select={setPixel}
-                  label={branch}
+                  label={side.name}
                   diff={!base && diff ? original.frame : undefined}
                 />
               </div>
@@ -97,9 +102,11 @@ export function Comparison({
             Changed pixels in pink
           </span>
         )}
-        <span>
-          Patch #{fmt(patch.id)} · {patch.width} byte{patch.width === 1 ? '' : 's'}
-        </span>
+        {patch && (
+          <span>
+            Patch #{fmt(patch.id)} · {patch.width} byte{patch.width === 1 ? '' : 's'}
+          </span>
+        )}
       </div>
     </main>
   )

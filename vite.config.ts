@@ -16,8 +16,9 @@ function bytes(): Plugin {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  base: command === 'build' ? '/pixeltrace/' : '/',
   plugins: [bytes(), react()],
   worker: { plugins: () => [bytes()] },
   build: { assetsInlineLimit: 1024 * 1024, chunkSizeWarningLimit: 1200, modulePreload: false },
-})
+}))

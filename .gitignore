@@ -11,3 +11,6 @@ __pycache__/
 .vite/
 .DS_Store
 /PixelTrace.zip
+/programs/local.elf
+/programs/local.json
+/PixelTrace-V2.zip

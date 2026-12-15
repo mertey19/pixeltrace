@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Compass,
   Keyboard,
+  FolderOpen,
   Pause,
   Play,
   RotateCcw,
@@ -17,7 +18,7 @@ import {
   guidePixel,
   type Branch,
   type Command,
-  type Program,
+  type BuiltIn,
   type Snapshot,
   type Write,
 } from './protocol'
@@ -30,27 +31,22 @@ import { Status, Timeline } from './Timeline'
 import './styles.css'
 import './debugger.css'
 
-function Logo() {
-  return (
-    <div className="logo">
-      <svg width="30" height="30" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
-        <path d="M2 2h20v6H8v14H2z" />
-        <path d="M12 12h18v6H18v12h-6z" />
-        <path opacity=".58" d="M22 22h8v8h-8z" />
-      </svg>
-      PixelTrace
-    </div>
-  )
-}
+import { Brand } from './Identity'
+import './layout.css'
+import { Timing } from './Timing'
+import './arcade.css'
+import { Workspace, type Panel } from './Workspace'
+import './workspace.css'
 function App() {
   const ref = useRef<Worker | null>(null)
+  const guideOnLoad = useRef(false)
   const [state, setState] = useState<Snapshot>()
   const [error, setError] = useState('')
   useEffect(() => {
     const worker = new CpuWorker()
     ref.current = worker
     worker.onmessage = ({ data }: MessageEvent<Snapshot>) => {
-      if (data.error) setError(data.error)
+      if (data.error || data.action === 'load') setError(data.error ?? '')
       if (data.info) setState(data)
     }
     worker.onerror = (e) => setError(e.message || 'Worker failed to load')
@@ -59,14 +55,20 @@ function App() {
   }, [])
   return state ? (
     <DebuggerUI
+      key={state.session}
       state={state}
-      post={(cmd) => ref.current?.postMessage(cmd)}
+      startGuided={guideOnLoad.current}
+      post={(cmd) => {
+        if (cmd.type === 'load' || cmd.type === 'import')
+          guideOnLoad.current = cmd.type === 'load' && !!cmd.guide
+        ref.current?.postMessage(cmd)
+      }}
       error={error}
       dismiss={() => setError('')}
     />
   ) : (
     <main className="loading">
-      <Logo />
+      <Brand />
       {error || 'Executing harbor.elf…'}
     </main>
   )
@@ -82,16 +84,60 @@ const help = [
   ['Enter', 'Jump to the event number you entered'],
   ['Esc', 'Close the dialog or exit the guide'],
 ]
-type Props = { state: Snapshot; post: (cmd: Command) => void; error: string; dismiss: () => void }
-function DebuggerUI({ state: s, post, error, dismiss }: Props) {
+type Props = {
+  startGuided: boolean
+  state: Snapshot
+  post: (cmd: Command) => void
+  error: string
+  dismiss: () => void
+}
+function DebuggerUI({ startGuided, state: s, post, error, dismiss }: Props) {
+  const [panel, setPanel] = useState<Panel | null>(null)
+  const [wide, setWide] = useState(() => window.matchMedia('(min-width: 1120px)').matches)
+  useEffect(() => {
+    const query = window.matchMedia('(min-width: 1120px)')
+    function changed() {
+      setWide(query.matches)
+    }
+    query.addEventListener('change', changed)
+    return () => query.removeEventListener('change', changed)
+  }, [])
+  const controls = (
+    <nav>
+      <button
+        className="primary run"
+        title="Run / pause (Space)"
+        onClick={() => send({ type: s.running ? 'pause' : 'run' })}
+      >
+        {s.running ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+        {s.running ? 'Pause' : 'Run'}
+      </button>
+      <button
+        title="Step (→)"
+        onClick={() => send({ type: 'step' })}
+        disabled={!!s.stop && s.time === s.end}
+      >
+        <StepForward />
+        Step
+      </button>
+      <button title="Back (←)" onClick={() => send({ type: 'back' })} disabled={!s.time}>
+        <StepBack />
+        Back
+      </button>
+      <button title="Reset (R)" onClick={() => send({ type: 'reset' })}>
+        <RotateCcw />
+        Reset
+      </button>
+    </nav>
+  )
   const [mode, setMode] = useState<Mode>('write')
   const [drawer, setDrawer] = useState<Drawer>(null)
   const [address, editAddress] = useState(s.info.stride ?? s.info.screen + s.pixel)
   const [width, setWidth] = useState(s.info.stride !== null ? 4 : 1)
-  const [guiding, setGuiding] = useState(false)
+  const [guiding, setGuiding] = useState(startGuided)
   const [tab, setTab] = useState<'screen' | 'code'>('screen')
   const keys = useRef<HTMLDialogElement>(null)
-  const comparing = !!s.comparison
+  const comparing = !!s.comparison || !!s.timing
   const focus = mode === 'write' ? (s.writes.at(-1)?.id ?? null) : null
 
   function setAddress(a: number) {
@@ -100,22 +146,18 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
   }
   function send(cmd: Command) {
     if (['run', 'step', 'back', 'reset', 'seek', 'switch'].includes(cmd.type)) setMode('cpu')
-    if (cmd.type === 'switch') setDrawer(null)
+    if (cmd.type === 'switch' || cmd.type === 'delete') setDrawer(null)
+    if (error) dismiss()
     post(cmd)
   }
-  function load(program: Program) {
+  function load(program: BuiltIn) {
     setDrawer(null)
     setTab('screen')
     setGuiding(false)
     setMode('write')
     post({ type: 'load', program })
   }
-  useEffect(() => {
-    if (s.action === 'load') {
-      editAddress(s.info.stride ?? s.info.screen + s.pixel)
-      setWidth(s.info.stride !== null ? 4 : 1)
-    }
-  }, [s.action, s.info, s.pixel])
+
   function pick(pixel: number) {
     setMode('write')
     post({ type: 'select', pixel })
@@ -154,7 +196,7 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
     post({ type: 'seek', time: 0xffffffff })
   }
   function startGuide() {
-    if (s.program !== 'harbor') load('harbor')
+    if (s.program !== 'harbor') return post({ type: 'load', program: 'harbor', guide: true })
     else {
       post({ type: 'switch', branch: 'Original' })
       post({ type: 'seek', time: 0xffffffff })
@@ -172,7 +214,7 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
   }
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
-      if (e.ctrlKey || e.metaKey || e.altKey || keys.current?.open) return
+      if (e.ctrlKey || e.metaKey || e.altKey || keys.current?.open || panel) return
       if (e.key === 'Escape') {
         setGuiding(false)
         return
@@ -194,49 +236,51 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
   return (
     <div className={'app' + (guiding ? ' guiding' : '')}>
       <header className={comparing ? 'comparing' : ''}>
-        <Logo />
+        <Brand />
         <div className="divider" />
         <label className="program">
           <Box />
           <select
             aria-label="Program"
             value={s.program}
-            onChange={(e) => load(e.target.value as Program)}
+            onChange={(e) => load(e.target.value as BuiltIn)}
           >
+            {s.program === 'custom' && <option value="custom">{s.filename}</option>}
             <option value="harbor">harbor.elf</option>
             <option value="repeat">repeat.elf</option>
           </select>
           <ChevronDown />
         </label>
         {!comparing && (
-          <nav>
-            <button
-              className="primary run"
-              title="Run / pause (Space)"
-              onClick={() => send({ type: s.running ? 'pause' : 'run' })}
-            >
-              {s.running ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
-              {s.running ? 'Pause' : 'Run'}
-            </button>
-            <button
-              title="Step (→)"
-              onClick={() => send({ type: 'step' })}
-              disabled={!!s.stop && s.time === s.end}
-            >
-              <StepForward />
-              Step
-            </button>
-            <button title="Back (←)" onClick={() => send({ type: 'back' })} disabled={!s.time}>
-              <StepBack />
-              Back
-            </button>
-            <button title="Reset (R)" onClick={() => send({ type: 'reset' })}>
-              <RotateCcw />
-              Reset
-            </button>
-          </nav>
+          <button
+            aria-label="Open ELF or C"
+            className="open-program"
+            title="Open ELF or compile C"
+            onClick={() => {
+              dismiss()
+              setPanel('elf')
+            }}
+          >
+            <FolderOpen />
+            <span>Open</span>
+          </button>
+        )}
+        {!comparing && !wide && controls}
+        {wide && !comparing && (
+          <div className="arc-lights">
+            <b aria-hidden="true" /> RV32I <span>{s.info.ramSize / 1024} KiB RAM</span>
+          </div>
         )}
         <div className="header-right">
+          {s.program === 'harbor' && !comparing && (
+            <button
+              className="timing-trigger subtle"
+              onClick={() => send({ type: 'timing' })}
+              disabled={s.running}
+            >
+              Patch before vs after
+            </button>
+          )}
           <button
             className="icon keys"
             aria-label="Keyboard shortcuts"
@@ -245,17 +289,32 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
           >
             <Keyboard />
           </button>
-          <button
-            className="guided"
-            aria-pressed={guiding}
-            onClick={guiding ? () => setGuiding(false) : startGuide}
-          >
-            <Compass />
-            {guiding ? 'Exit guide' : 'Guided demo'}
-          </button>
+          {s.program !== 'custom' && (
+            <button
+              className="guided"
+              aria-pressed={guiding}
+              onClick={guiding ? () => setGuiding(false) : startGuide}
+            >
+              <Compass />
+              {guiding ? 'Exit guide' : 'Guided demo'}
+            </button>
+          )}
         </div>
       </header>
-      {error && (
+      {panel && (
+        <Workspace
+          panel={panel}
+          setPanel={setPanel}
+          state={s}
+          send={send}
+          error={error}
+          close={() => {
+            setPanel(null)
+            dismiss()
+          }}
+        />
+      )}
+      {error && !panel && (
         <div role="alert" className="guide">
           {error}
           <button onClick={dismiss}>
@@ -263,7 +322,7 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
           </button>
         </div>
       )}
-      {guiding && s.program === 'harbor' && (
+      {guiding && !s.timing && s.program === 'harbor' && (
         <Guide
           state={s}
           mode={mode}
@@ -271,7 +330,9 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
           restart={startGuide}
         />
       )}
-      {s.comparison ? (
+      {s.timing ? (
+        <Timing data={s.timing} close={() => send({ type: 'return' })} />
+      ) : s.comparison ? (
         <Comparison data={s.comparison} initial={s.pixel} close={close} />
       ) : (
         <>
@@ -284,7 +345,14 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
             </button>
           </div>
           <main className="workspace" data-tab={tab}>
-            <Screen state={s} send={send} focus={focus} pick={pick} jump={jump} />
+            <Screen
+              controls={wide ? controls : null}
+              state={s}
+              send={send}
+              focus={focus}
+              pick={pick}
+              jump={jump}
+            />
             <section className={'panel right' + (drawer ? ' open' : '')}>
               <Code
                 state={s}
@@ -307,7 +375,14 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
               />
             </section>
           </main>
-          <Timeline state={s} send={send} />
+          <Timeline
+            manage={() => {
+              dismiss()
+              setPanel('branches')
+            }}
+            state={s}
+            send={send}
+          />
           <Status state={s} />
         </>
       )}

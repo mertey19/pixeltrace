@@ -35,7 +35,7 @@ export function Guide({ state: s, mode, editingStride, restart }: Props) {
       )
     }
     if (s.running) return <>Drawing the {s.branch.toLowerCase()} frame…</>
-    if (s.branch === 'Experiment' && !s.stop)
+    if (s.branch !== 'Original' && !s.stop)
       return (
         <>
           Press <b>Run</b> to continue the experiment.
@@ -64,6 +64,13 @@ export function Guide({ state: s, mode, editingStride, restart }: Props) {
         <>
           This store wrote {store.value} to {hex(store.addr)}. Use <b>Find stride read</b> to check the
           row spacing.
+        </>
+      )
+    }
+    if (s.pixel === guidePixel && store && s.writes.length === 1 && s.action === 'back') {
+      return (
+        <>
+          Back restored index {s.selected}. Choose <b>Step</b> to execute the next instruction again.
         </>
       )
     }

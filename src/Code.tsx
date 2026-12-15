@@ -59,7 +59,14 @@ export function Code({ state: s, mode, send, find, before, clear, visible }: Pro
   const writer = mode === 'write' ? s.writes.at(-1) : undefined
   const read = mode === 'read' ? s.read : null
   const pc = writer?.pc ?? read?.pc ?? s.pc
-  const line = s.code.find((i) => i.pc === pc)?.line
+  const live = s.code.find((i) => i.pc === pc)
+  const recorded = writer ?? read
+  const line = recorded && recorded.word !== live?.word ? null : live?.line
+  const findRead = s.info.stride !== null && (
+    <button className="find" onClick={find} disabled={!s.read}>
+      <Search /> Find stride read
+    </button>
+  )
   const source = useRef<HTMLDivElement>(null)
   const asm = useRef<HTMLDivElement>(null)
   const map = s.info.map
@@ -88,15 +95,10 @@ export function Code({ state: s, mode, send, find, before, clear, visible }: Pro
               {map.file}
             </h2>
             <span className="map-label" title={map.sha256}>
-              DWARF 4
+              {s.program === 'custom' ? 'Source map' : 'DWARF 4'}
             </span>
             <div className="grow" />
-            {s.info.stride !== null && (
-              <button className="find" onClick={find} disabled={!s.read}>
-                <Search />
-                Find stride read
-              </button>
-            )}
+            {findRead}
           </div>
           <div className="code source" ref={source}>
             {map.source
@@ -128,6 +130,17 @@ export function Code({ state: s, mode, send, find, before, clear, visible }: Pro
             <span className="pc">PC {hex(s.pc)}</span>
           )}
         </div>
+        {!map && findRead && <div className="asm-tools">{findRead}</div>}
+        {recorded && live && recorded.word !== live.word && (
+          <div className="recorded-note">
+            Recorded #{fmt(recorded.id)} ·{' '}
+            {recorded.modified
+              ? 'Modified instruction'
+              : recorded.line
+                ? map?.file + ':' + recorded.line
+                : hex(recorded.word, 8)}
+          </div>
+        )}
         {read && (
           <div className="read-notice">
             <span>
@@ -159,6 +172,7 @@ export function Code({ state: s, mode, send, find, before, clear, visible }: Pro
               <code>{assembly(i.asm)}</code>
               <span className="word">{hex(i.word, 8).slice(2)}</span>
               <span className="loc">{i.line ? 'L' + i.line : ''}</span>
+              {i.modified && <span className="modified-word">Modified instruction</span>}
             </div>
           ))}
         </div>

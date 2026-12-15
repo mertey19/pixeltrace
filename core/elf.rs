@@ -17,19 +17,36 @@ pub struct SourceMap {
 #[derive(Clone)]
 pub struct Meta {
     pub text: Range<u32>,
+    original: Box<[u8]>,
+    lines: Box<[u32]>,
     pub screen: u32,
     pub stride: Option<u32>,
     pub source_data: Option<u32>,
     pub map: Option<SourceMap>,
 }
 impl Meta {
+    pub fn modified(&self, pc: u32, word: u32) -> bool {
+        let Some(offset) = pc.checked_sub(self.text.start) else {
+            return false;
+        };
+        self.original
+            .get(offset as usize..)
+            .and_then(|bytes| bytes.get(..4))
+            .is_some_and(|bytes| bytes != word.to_le_bytes())
+    }
+    pub fn location(&self, pc: u32, word: u32) -> Option<u32> {
+        if self.modified(pc, word) {
+            None
+        } else {
+            self.line(pc)
+        }
+    }
     pub fn line(&self, pc: u32) -> Option<u32> {
-        self.map
-            .as_ref()?
-            .rows
-            .iter()
-            .find(|&&(a, b, _)| a <= pc && pc < b)
-            .map(|r| r.2)
+        let offset = pc.checked_sub(self.text.start)? as usize;
+        self.lines
+            .get(offset / 4)
+            .copied()
+            .filter(|line| *line != 0)
     }
 }
 
@@ -55,6 +72,9 @@ fn inside(a: &Range<u32>, b: &Range<u32>) -> bool {
 }
 
 pub fn load(data: &[u8], map_json: &str) -> Checked<(Machine, Meta)> {
+    if data.len() > 2 * 1024 * 1024 || map_json.len() > 128 * 1024 {
+        return Err("ELF or source map too large");
+    }
     if slice(data, 0, 7)? != b"\x7fELF\x01\x01\x01"
         || half(data, 16)? != 2
         || half(data, 18)? != 243
@@ -64,6 +84,9 @@ pub fn load(data: &[u8], map_json: &str) -> Checked<(Machine, Meta)> {
         || half(data, 46)? != 40
     {
         return Err("Expected a RISC-V ELF32 little-endian executable");
+    }
+    if half(data, 44)? > 128 || half(data, 48)? > 512 {
+        return Err("Too many ELF headers");
     }
     let entry = word(data, 24)?;
     let mut machine = Machine::new(entry);
@@ -77,6 +100,11 @@ pub fn load(data: &[u8], map_json: &str) -> Checked<(Machine, Meta)> {
         let base = word(p, 8)?;
         let len = word(p, 16)?;
         let size = word(p, 20)?;
+        // GNU ld can leave an empty data PHDR when a program has only
+        // .text and .screen. No file offset participates in a mapping.
+        if len == 0 && size == 0 {
+            continue;
+        }
         let align = word(p, 28)?;
         if len > size || (align > 1 && (!align.is_power_of_two() || off % align != base % align)) {
             return Err("Bad segment sizes or alignment");
@@ -108,6 +136,7 @@ pub fn load(data: &[u8], map_json: &str) -> Checked<(Machine, Meta)> {
     let section_bytes = |s: &[u8]| slice(data, word(s, 16)? as usize, word(s, 20)? as usize);
     let mut text = None;
     let (mut screen, mut stride, mut source_data) = (None, None, None);
+    let mut symbols = 0;
     for s in sh.as_chunks::<40>().0 {
         let kind = word(s, 4)?;
         if kind == 1 && word(s, 8)? & 6 == 6 {
@@ -126,6 +155,10 @@ pub fn load(data: &[u8], map_json: &str) -> Checked<(Machine, Meta)> {
         if kind != 2 {
             continue;
         }
+        symbols += word(s, 20)? as usize / 16;
+        if symbols > 16384 {
+            return Err("Too many symbols");
+        }
         let strings = section(word(s, 24)? as usize)?;
         if word(strings, 4)? != 3 || word(s, 36)? != 16 || word(s, 20)? % 16 != 0 {
             return Err("Bad symbol table");
@@ -140,6 +173,7 @@ pub fn load(data: &[u8], map_json: &str) -> Checked<(Machine, Meta)> {
                 .ok_or("Bad symbol name")?;
             let name = &name[..name
                 .iter()
+                .take(1024)
                 .position(|&b| b == 0)
                 .ok_or("Unterminated name")?];
             let (target, len, flag) = match name {
@@ -163,18 +197,37 @@ pub fn load(data: &[u8], map_json: &str) -> Checked<(Machine, Meta)> {
         }
     }
     let text = text.ok_or("Missing executable section")?;
+    if text.len() > 16384 {
+        return Err("Executable section exceeds 16 KiB");
+    }
     let map = serde_json::from_str::<SourceMap>(map_json)
         .ok()
         .filter(|m| {
             let count = m.source.lines().count() as u32;
-            m.sha256 == format!("{:x}", Sha256::digest(data))
+            m.rows.len() <= 4096
+                && count <= 4096
+                && m.file.len() <= 128
+                && m.sha256 == format!("{:x}", Sha256::digest(data))
                 && m.rows.iter().all(|&(a, b, line)| {
                     a < b && inside(&(a..b), &text) && line > 0 && line <= count
                 })
         });
+    // Index instruction locations once. A large listing must not scan
+    // every DWARF range once per instruction on every worker tick.
+    let mut lines = vec![0; text.len() / 4];
+    if let Some(source) = &map {
+        for &(lo, hi, line) in source.rows.iter().rev() {
+            let first = (lo - text.start).div_ceil(4) as usize;
+            let end = (hi - text.start).div_ceil(4) as usize;
+            lines[first..end].fill(line);
+        }
+    }
+    let original = machine.ram[text.start as usize..text.end as usize].into();
     Ok((
         machine,
         Meta {
+            original,
+            lines: lines.into_boxed_slice(),
             text,
             screen: screen.ok_or("Missing framebuffer")?,
             stride,
@@ -221,7 +274,29 @@ mod tests {
         assert_eq!(m.stop, Some(crate::cpu::Stop::Ebreak));
     }
     #[test]
+    fn empty_load_from_gnu_ld_maps_no_bytes() {
+        let mut binary = include_bytes!("../programs/tiles.elf").to_vec();
+        let at = word(&binary, 28).unwrap() as usize;
+        let count = half(&binary, 44).unwrap();
+        let new_table = binary.len() as u32;
+        binary.extend_from_within(at..at + count * 32);
+        let slot = binary.len();
+        binary.extend([0; 32]);
+        binary[28..32].copy_from_slice(&new_table.to_le_bytes());
+        binary[44..46].copy_from_slice(&((count + 1) as u16).to_le_bytes());
+        binary[slot] = 1;
+        binary[slot + 4] = 180;
+        binary[slot + 28..slot + 32].copy_from_slice(&4096u32.to_le_bytes());
+        assert!(load(&binary, "").is_ok());
+        binary[slot + 16] = 1;
+        assert!(load(&binary, "").is_err());
+    }
+    #[test]
     fn rejects_bad_elf() {
+        assert!(load(&vec![0; 2 * 1024 * 1024 + 1], "").is_err());
+        let mut stripped = BIN.to_vec();
+        stripped[48..50].fill(0);
+        assert!(load(&stripped, "").is_err());
         for n in [0, 6, 23, 51, 128, BIN.len() - 1] {
             assert!(load(&BIN[..n], MAP).is_err())
         }

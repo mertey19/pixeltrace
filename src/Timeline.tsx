@@ -9,8 +9,8 @@ import {
   StopCircle,
 } from 'lucide-react'
 import { fmt, hex, type Command, type Snapshot } from './protocol'
-type Props = { state: Snapshot; send: (cmd: Command) => void }
-export function Timeline({ state: s, send }: Props) {
+type Props = { manage: () => void; state: Snapshot; send: (cmd: Command) => void }
+export function Timeline({ state: s, send, manage }: Props) {
   const [value, setValue] = useState<string | null>(null)
   const position = (n: number) => (n / Math.max(1, s.end)) * 100 + '%'
   const seek = (time: number) => send({ type: 'seek', time })
@@ -29,13 +29,25 @@ export function Timeline({ state: s, send }: Props) {
               value={s.branch}
               onChange={(e) => send({ type: 'switch', branch: e.target.value as Snapshot['branch'] })}
             >
-              <option>Original</option>
-              <option>Experiment</option>
+              {s.branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
             </select>
           ) : (
             s.branch
           )}
         </span>
+        <button
+          className="quiet branch-manager"
+          onClick={manage}
+          title="Manage branches"
+          aria-label="Manage branches"
+        >
+          <GitBranch />
+          <span>Branches</span>
+        </button>
         {s.hasFork && (
           <button className="quiet compare-btn" onClick={() => send({ type: 'compare' })}>
             <GitCompare />
@@ -131,7 +143,9 @@ export function Timeline({ state: s, send }: Props) {
   )
 }
 export function Status({ state: s }: { state: Snapshot }) {
-  const status = s.running ? 'Running' : (s.reason ?? s.stop ?? 'Paused')
+  const status = s.running
+    ? 'Running'
+    : (s.reason ?? s.stop ?? (s.cpuStop ? s.cpuStop + ' · patch pending' : 'Paused'))
   return (
     <footer>
       <span className={'status' + (s.running ? ' active' : '')}>

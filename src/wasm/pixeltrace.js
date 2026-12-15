@@ -18,8 +18,29 @@ export class Engine {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_engine_free(ptr, 0);
     }
+    /**
+     * @returns {number}
+     */
+    allocated_bytes() {
+        const ret = wasm.engine_allocated_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
     back() {
         wasm.engine_back(this.__wbg_ptr);
+    }
+    /**
+     * @returns {number}
+     */
+    end() {
+        const ret = wasm.engine_end(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    finished() {
+        const ret = wasm.engine_finished(this.__wbg_ptr);
+        return ret !== 0;
     }
     /**
      * @param {number} addr
@@ -49,6 +70,22 @@ export class Engine {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.engine_frame(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    heatmap() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.engine_heatmap(retptr, this.__wbg_ptr);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var v1 = getArrayU8FromWasm0(r0, r1).slice();
@@ -103,6 +140,28 @@ export class Engine {
         }
     }
     /**
+     * @param {number} pixel
+     * @param {number} memory
+     * @param {number} skip
+     * @returns {string}
+     */
+    page_view(pixel, memory, skip) {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.engine_page_view(retptr, this.__wbg_ptr, pixel, memory, skip);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @param {number} count
      * @param {number} brk
      * @param {number} watch
@@ -133,6 +192,13 @@ export class Engine {
     }
     step() {
         wasm.engine_step(this.__wbg_ptr);
+    }
+    /**
+     * @returns {number}
+     */
+    time() {
+        const ret = wasm.engine_time(this.__wbg_ptr);
+        return ret >>> 0;
     }
     /**
      * @param {number} pixel

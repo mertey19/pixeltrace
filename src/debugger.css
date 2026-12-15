@@ -971,3 +971,31 @@ kbd {
     font-size: 10px;
   }
 }
+
+/* A changing hint must not move a pixel between pointer down and click. */
+@media (max-width: 910px) {
+  aside.guide {
+    height: 76px;
+    flex: none;
+    overflow: auto;
+  }
+}
+.asm-tools,
+.recorded-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 6px 11px;
+  background: var(--panel);
+}
+.modified-word,
+.recorded-note,
+.source-read small.modified-store {
+  font: 11px var(--mono);
+  color: var(--gold);
+}
+.modified-word {
+  grid-column: 2/-1;
+  line-height: 18px;
+}

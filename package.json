@@ -11,6 +11,9 @@
     "build": "npm run check && vite build && node scripts/portable.mjs",
     "preview": "vite preview",
     "test": "playwright test",
+    "demo": "node scripts/record-demo.mjs",
+    "test:pages": "node scripts/smoke-pages.mjs",
+    "test:compiler": "node scripts/check-compiler.mjs",
     "test:dev": "node scripts/smoke-dev.mjs",
     "verify": "cargo test --locked && npm run build && npm test",
     "bench": "cargo run --release --example measure"

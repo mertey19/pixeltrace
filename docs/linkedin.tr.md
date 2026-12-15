@@ -1,15 +1,13 @@
 # LinkedIn taslağı
 
-RAM'deki 127'yi 128 yaptım. Deniz feneri hâlâ eğriydi.
+RAM'de 127'yi 128 yaptım. Deniz feneri hâlâ eğriydi. Aynı değişikliği bir komut önce yaptığımda düzeldi.
 
-Aynı değişikliği bir komut önce yapınca görüntü düzeldi.
+PixelTrace için yazdığım C programı, 128 piksel genişliğindeki bir resmi satır satır kopyalıyor. Her satırda bir bayt eksik ilerlediği için bir sonraki satırın ilk pikseli öncekinin son pikselini eziyor.
 
-PixelTrace için hazırladığım örnekte bir C programı, 128 piksel genişliğindeki bir resmi belleğe kopyalıyor. Satır başına 127 bayt ilerlediği için her satırın son pikselinin üzerine bir sonraki satırın ilk pikseli geliyor.
+Bu hatayı tek bir pikselden başlayarak izleyebilmek için Rust'ta bir RV32I emülatörü yazdım. WebAssembly sayesinde tarayıcıda bir piksele tıklayıp ona yazan komuta geri dönebiliyorum.
 
-İki deneme arasındaki tek fark, işlemcinin o sayıyı ne zaman okuduğu. İlkinde 127 çoktan bir yazmaca kopyalanmıştı. Döngü her satırda o kopyayı kullanıyordu.
+Geç yaptığım değişiklikte işlemci 127'yi zaten bir yazmaca almıştı. Okumadan hemen önce değiştirdiğimde ise 9.210 pikselin rengi değişti.
 
-Bu anı tarayıcıda inceleyebilmek için Rust'ta bir RISC-V emülatörü yazıp WebAssembly'ye derledim. Görüntüde bir piksele tıklayınca o adrese yazan komutları ve karşılık gelen C satırını görebiliyorum. Bir komut geri gidip RAM'i değiştirince de iki çalışmayı yan yana karşılaştırabiliyorum.
-
-Kodu denemek isteyenler için örnekteki piksel (63, 64). Yazma geçmişinde aynı adresi iki kez göreceksiniz.
+Denemek isterseniz liman örneğindeki (63, 64) pikselinden başlayın.
 
 https://github.com/mertey19/pixeltrace

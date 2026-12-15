@@ -29,6 +29,8 @@ The C line and the image coordinates in **Write history** come from different pl
 - **C line.** [build_examples.py](../scripts/build_examples.py) reads the [DWARF 4 line program, section 6.2](https://dwarfstd.org/doc/DWARF4.pdf) with pyelftools. Each row covers the range from its address up to the next address. `end_sequence` closes the range. The script skips line zero and empty ranges. Rust checks the ELF SHA-256, address ranges and line numbers. If the map is missing or stale, the debugger shows assembly alone.
 - **Image coordinates.** The harbor loop reads one source byte before each store. If the preceding data access was a read inside `harbor`, the debugger converts its offset to an (x, y) pair. This is specific to that loop. The debugger does not infer data dependencies across arbitrary instructions.
 
+Each loaded executable keeps an immutable image of its text section and an indexed lookup of source lines. A live PC resolves to C only when the word in RAM still matches the image. A historical store or read is checked against the word recorded at execution. RAM edits can therefore invalidate one instruction without changing the history of a previous store at the same address. Restoring the original bytes restores the location.
+
 The yellow row shows the instruction selected for inspection. The footer shows the live PC. After **Jump to write**, the machine has already executed the selected store, so its PC is usually four bytes ahead.
 
 ## Instruction support
@@ -65,9 +67,25 @@ A delta stores the old PC, instruction word, previous stop and any overwritten r
 | Seek | Undo up to 64 nearby events directly. For longer jumps use the closest preceding checkpoint or the current machine if closer. Checkpoints are 4,096 events apart, so replay takes at most 4,095 steps. |
 | Fork & run | Copy the visible trace, checkpoints and pixel indexes. Record the edit as a reversible event and continue in the experiment. |
 
-Each branch has a 250,000-event limit. A second experiment replaces the first. A reload clears both. The initial run uses batches of 4,096 events and displays the frame at EBREAK. Interactive runs use batches of 768, yielding between them for pause requests.
+Each branch has a 250,000-event limit. The [branch manager](../src/Branches.ts) protects the root, keeps up to three additional engines and limits the sum of their stored event counts, including copied prefixes, to 500,000. Replay uses existing slots. Each child owns its own machine, deltas, indexes and checkpoints. Engines share immutable ELF metadata through Rust reference counting. Deletion frees the WASM handle immediately and switches an active selection to its surviving parent or the root. Linear memory can stay allocated for reuse. The displayed byte count includes the machine and vector capacities, excluding shared metadata, allocator bookkeeping and browser objects. The initial run uses batches of 4,096 events and displays the frame at EBREAK. Interactive runs use batches of 768, yielding between them for pause requests.
+
+EBREAK halts instruction execution. When the next recorded event is a debugger edit, the run result stays pending until that edit has been replayed within the event budget. The CPU stays halted throughout. This also works when the halt is exactly the last event of a batch. A debugger write bypasses CPU watchpoints and write indexes.
+
+The heatmap returns one byte per pixel from the Rust indexes, capped at two. The counts come from the full histories at the cursor. The browser pages individual write records in groups of 128. The register drawer compares the current register with the previous value in the delta. On undo it shows the reverse transition. Neither x0 nor unchanged values appear as changes.
+
+The timing control saves the original cursor, forks once before the stride read and once after it, releases each temporary engine after obtaining its result and restores the original cursor even on failure. These trials leave user branches untouched.
 
 Click the gutter to break before an instruction. **Watchpoint** stops after a CPU store touches the selected byte. **Find stride read** searches the recorded accesses for the first read covering the ELF symbol. **Before load** moves back one event. The debugger supports one breakpoint and one watchpoint at a time.
+
+## Local ELF input
+
+Files are read by the CPU worker. A new engine must load successfully before replacing the session. ELF size is capped at 2 MiB, the entry text section at 16 KiB, and the optional JSON map at 128 KiB. Limits of 128 program headers, 512 section headers, 16,384 symbol entries and 4,096 map rows bound table processing. An empty GNU ld load segment maps no bytes. Nonempty segments still have to pass range and alignment checks. A wrong map hash leaves the instruction listing available. The `stride` controls are available independently of source lines.
+
+## Optional browser compiler
+
+The [compiler worker](../src/compiler.ts) accepts the [GCC/Binutils archive](https://github.com/NoNamedCat/riscv-wasm-toolchain) with SHA-256 `65c815904b29c7ac3fe942ecd1716748895f660b0087277857a21376e8acb5c7`. The tested archive is 64,374,131 bytes. Other versions are rejected before loading any JavaScript. A streaming gzip reader retains only the Emscripten glue and WASM modules for cc1, GNU as and GNU ld. Every run uses a new worker with a 45-second timeout and a 32,768-character editor limit. Closing the dialog or cancelling compilation terminates the worker.
+
+The editor supplies the same freestanding startup file and linker script as the native build. GCC targets `rv32i` and `ilp32` without relaxation. External headers, libc and runtime helper libraries are unavailable. The ELF is passed through the standard loader. [The compiler test](../scripts/check-compiler.mjs) runs offline, compiles an independent C loop, checks the ELF header, executes the download in a second WASM engine and checks the emitted pixels. It also exercises invalid C and rejects HTTP requests.
 
 ## Native measurement
 
@@ -78,10 +96,10 @@ Click the gutter to break before an instruction. **Watchpoint** stops after a CP
 | Completed instructions | 61,937 |
 | Events including EBREAK | 61,938 |
 | Logical trace size | 5,416,928 bytes |
-| Full rewind using Back, median of 101 runs | 119.9 µs |
-| Random seek, median of 1,001 targets | 26.5 µs |
+| Full rewind using Back, median of 101 runs | 99.3 µs |
+| Random seek, median of 1,001 targets | 24.3 µs |
 
-[The benchmark](../examples/measure.rs) times the native core with `Instant`. It excludes the return to the end between trials, worker messages and rendering. Trace size includes the initialized deltas, 16 checkpoints with their RAM buffers, the pixel list headers and their event IDs. It excludes spare capacity, allocator overhead, the live machine, the second branch and UI memory.
+[The benchmark](../examples/measure.rs) times the native core with `Instant`. It excludes the return to the end between trials, worker messages and rendering. Trace size includes the initialized deltas, 16 checkpoints with their RAM buffers, the pixel list headers and their event IDs. It excludes spare capacity, allocator overhead, the live machine, other branches and UI memory.
 
 ## Rebuilding the binaries
 

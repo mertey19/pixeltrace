@@ -58,6 +58,7 @@ fn actual_overlap_and_byte_sources() {
     let first = RAW[64 * 128 + 127];
     let second = RAW[65 * 128];
     let color = |i: u8| &PALETTE[3 * i as usize..][..3];
+    assert_eq!((first, second), (243, 241));
     assert_ne!(color(first), color(second));
     assert_ne!(color(first), color(RAW[TARGET]));
     assert_ne!(color(second), color(RAW[TARGET]));
@@ -103,6 +104,15 @@ fn only_before_load_fixes_the_frame() {
         }
     );
     assert_eq!(early.frame(), RAW);
+    assert_eq!(
+        early
+            .frame()
+            .iter()
+            .zip(late.frame())
+            .filter(|(a, b)| a != b)
+            .count(),
+        9210
+    );
     assert_eq!(early.history(TARGET).len(), 1);
     let result = early.machine.clone();
     early.seek(0);
@@ -217,4 +227,97 @@ fn limit_and_invalid_instruction() {
     assert_eq!(looping.time(), LIMIT);
     looping.back();
     assert!(looping.reason().is_none());
+}
+
+#[test]
+fn halt_on_batch_boundary_replays_pending_edits() {
+    let (mut t, _) = harbor();
+    finish(&mut t);
+    let halt = t.end();
+    let histories: Vec<_> = (0..PIXELS).map(|p| t.history(p).to_vec()).collect();
+    let addr = t.screen + PIXELS as u32 - 1;
+    let value = t.frame()[PIXELS - 1] ^ 255;
+    let one = t.fork(addr, 1, value.into()).unwrap();
+    let two = one.fork(addr, 1, (value ^ 7).into()).unwrap();
+    for (extra, mut trace) in [t, one, two].into_iter().enumerate() {
+        let final_machine = trace.machine.clone();
+        let stats = trace.stats();
+        trace.seek(0);
+        assert_eq!(
+            trace.run(LIMIT, OFF, addr, false).as_deref(),
+            Some("EBREAK")
+        );
+        assert_eq!(trace.time(), halt + extra);
+        assert_eq!(trace.machine, final_machine);
+        for batch in [768, 1, 767, 769, 4096] {
+            for start in [halt - batch, halt - batch - 1, halt - batch + 1] {
+                trace.seek(start);
+                for _ in 0..5 {
+                    let before = trace.time();
+                    let reason = trace.run(batch, OFF, addr, false);
+                    assert!(trace.time() - before <= batch);
+                    if let Some(stop) = reason {
+                        assert_eq!(stop, "EBREAK");
+                        break;
+                    }
+                    assert!(trace.time() > before);
+                }
+                assert_eq!(trace.time(), halt + extra, "batch {batch}, start {start}");
+                assert_eq!(trace.machine, final_machine);
+                assert_eq!(trace.stats(), stats);
+                assert!(histories
+                    .iter()
+                    .enumerate()
+                    .all(|(p, ids)| trace.history(p) == ids));
+                assert_eq!(trace.reason().as_deref(), Some("EBREAK"));
+            }
+        }
+        trace.seek(halt);
+        for _ in 0..extra {
+            assert!(trace.reason().is_none());
+            assert_eq!(trace.machine.stop, Some(Stop::Ebreak));
+            assert!(trace.step());
+            trace.back();
+            assert!(trace.step());
+        }
+        assert!(!trace.step());
+        assert_eq!(trace.machine, final_machine);
+    }
+}
+
+#[test]
+fn standalone_tiles_runs_without_map_or_optional_symbols() {
+    let (m, meta) = load(include_bytes!("../programs/tiles.elf"), "").unwrap();
+    assert!(meta.map.is_none() && meta.source_data.is_none() && meta.stride.is_none());
+    let mut t = Trace::new(m, meta.screen);
+    let bytes = t.allocated_bytes();
+    finish(&mut t);
+    assert!(t.allocated_bytes() > bytes);
+    assert_eq!(t.stats().unique, PIXELS);
+    for (p, &index) in t.frame().iter().enumerate() {
+        assert_eq!(
+            index,
+            if ((p % 128 / 8) ^ (p / 128 / 8)) & 1 == 1 {
+                243
+            } else {
+                44
+            }
+        );
+    }
+}
+
+#[test]
+fn long_trace_keeps_per_pixel_pages_bounded() {
+    let mut m = Machine::new(0);
+    m.regs[1] = 1024;
+    m.patch(0, 4, 0x0020a023).unwrap(); // sw x2, 0(x1)
+    m.patch(4, 4, 0xffdff06f).unwrap(); // jal x0, -4
+    let mut trace = Trace::new(m, 1024);
+    assert_eq!(
+        trace.run(LIMIT, OFF, OFF, false).as_deref(),
+        Some("Trace limit reached")
+    );
+    assert_eq!(trace.history(0).len(), LIMIT / 2);
+    assert!(trace.allocated_bytes() < 48 * 1024 * 1024);
+    assert!(trace.fork(0, 1, 0).is_err());
 }

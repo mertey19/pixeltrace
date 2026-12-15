@@ -14,6 +14,7 @@ type Props = {
 }
 export function Inspector(props: Props) {
   const { state: s, drawer, setDrawer } = props
+  const delta = s.undone ?? s.register
   const toggle = (d: Drawer) => setDrawer(drawer === d ? null : d)
   return (
     <div className="inspector">
@@ -43,18 +44,43 @@ export function Inspector(props: Props) {
           </button>
         )}
       </div>
-      {drawer === 'registers' && (
-        <div className="registers">
-          {s.regs.map((value, n) => (
-            <div
-              key={n}
-              title={`x${n} / ${s.info.abi[n]} · ${value} unsigned · ${value | 0} signed`}
-              className={s.lastReg === n ? 'modified' : ''}
-            >
-              <span>x{n}</span> {s.info.abi[n]} <strong>{hex(value, 8)}</strong>
+      {!drawer && (
+        <dl className="reg-brief">
+          {[2, 10, 11, 12, 13, 14, 15, 16].map((i) => (
+            <div key={i} className={i === s.lastReg ? 'modified' : ''}>
+              <dt>{s.info.abi[i]}</dt>
+              <dd>{hex(s.regs[i], 8)}</dd>
             </div>
           ))}
-        </div>
+        </dl>
+      )}
+      {drawer === 'registers' && (
+        <>
+          <div className="reg-change">
+            {delta ? (
+              <>
+                {s.undone ? 'Undo' : 'Event'} #{delta.id} · {s.info.abi[delta.index]}{' '}
+                <b>
+                  {hex(s.undone ? delta.value : delta.old, 8)} →{' '}
+                  {hex(s.undone ? delta.old : delta.value, 8)}
+                </b>
+              </>
+            ) : (
+              'No register change'
+            )}
+          </div>
+          <div className="registers">
+            {s.regs.map((value, n) => (
+              <div
+                key={n}
+                title={`x${n} / ${s.info.abi[n]} · ${value} unsigned · ${value | 0} signed`}
+                className={delta?.index === n ? 'modified' : ''}
+              >
+                <span>x{n}</span> {s.info.abi[n]} <strong>{hex(value, 8)}</strong>
+              </div>
+            ))}
+          </div>
+        </>
       )}
       {drawer === 'memory' && <Memory {...props} />}
     </div>
@@ -188,11 +214,7 @@ function Memory({ state: s, address, setAddress, width, setWidth, fork }: Props)
         <button
           className="primary"
           disabled={!valid || !aligned || !loaded || location !== null || s.running}
-          title={
-            s.hasFork
-              ? 'Replace the experiment with a new branch'
-              : 'Copy this timeline, patch RAM and continue'
-          }
+          title="Copy this timeline, patch RAM and continue"
         >
           <GitFork />
           Fork &amp; run

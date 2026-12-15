@@ -1,4 +1,5 @@
-"""Compile both freestanding programs, then bind their DWARF rows to the binary."""
+"""Compile the freestanding programs, then bind their DWARF rows to the binary."""
+import argparse
 import hashlib
 import json
 import os
@@ -49,8 +50,8 @@ def source_map(binary, source):
                 file=source.name, source=source.read_text(encoding="utf8"), rows=sorted(rows))
 
 
-def build(name):
-    source = Path(f"firmware/{name}.c")
+def build(name, source=None):
+    source = source or Path(f"firmware/{name}.c")
     flags = ["--target=riscv32-unknown-elf", "-Ifirmware", "-march=rv32i", "-mabi=ilp32",
              "-ffreestanding", "-nostdlib", "-g", "-gdwarf-4", "-O1",
              "-fno-unroll-loops", "-mno-relax", "-msmall-data-limit=0",
@@ -71,6 +72,12 @@ def build(name):
 
 
 if __name__ == "__main__":
-    generate()
-    for program in ["harbor", "repeat"]:
-        build(program)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, help="Build a freestanding C file as programs/local.elf")
+    args = parser.parse_args()
+    if args.source:
+        build("local", args.source.resolve(strict=True))
+    else:
+        generate()
+        for program in ["harbor", "repeat", "tiles"]:
+            build(program)

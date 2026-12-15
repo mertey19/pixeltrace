@@ -81,7 +81,9 @@ Her komutta 128 KiB RAM kopyalasaydık 61.938 olay için yalnızca RAM kopyalar�
 
 Uzak bir zamana gitmek için her 4.096 olayda bir RAM ve yazmaçlar kaydediliyor. Bir kontrol noktasından başlarsak en fazla 4.095 olayı yeniden yürütmek yeterli. Yeni dal açmanın maliyeti daha yüksek. O ana kadarki kayıtlar, indeksler ve kontrol noktaları kopyalanıyor.
 
-[Örnek ölçümde](architecture.md#native-measurement) iz 5.416.928 bayt tuttu. Yerel Rust derlemesinde tüm izi adım adım geri almanın medyanı 119,9 µs, rastgele bir ana gitmenin medyanı 26,5 µs çıktı. Bu süreler tarayıcıda yeniden çizimi kapsamıyor.
+[Örnek ölçümde](architecture.md#native-measurement) iz 5.416.928 bayt tuttu. Yerel Rust derlemesinde tüm izi adım adım geri almanın medyanı 99,3 µs, rastgele bir ana gitmenin medyanı 24,3 µs çıktı. Bu süreler tarayıcıda yeniden çizimi kapsamıyor.
+
+**Branches** ekranı her dalın canlı makinesiyle birlikte ayırdığı tampon kapasitesini gösterir. Bu yüzden oradaki değer, yalnızca kaydedilen olayların ve kullanılan kontrol noktalarının mantıksal boyutunu ölçen kıyaslamadan farklıdır. Bellek sınırları oturum başına ana dal dahil dört dal ve toplam 500.000 kayıt, dal başına ise 250.000 kayıttır.
 
 ## Üç küçük deney
 

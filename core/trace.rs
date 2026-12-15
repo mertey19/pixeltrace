@@ -168,9 +168,16 @@ impl Trace {
         branch.append(patch);
         Ok(branch)
     }
+    fn next_is_patch(&self) -> bool {
+        self.events.get(self.cursor).is_some_and(|d| d.patch)
+    }
+    // A halted machine may still have debugger events to play. Only the
+    // end of the recorded branch is a terminal result for the worker.
     pub fn reason(&self) -> Option<String> {
         if self.cursor >= LIMIT {
             Some("Trace limit reached".into())
+        } else if self.next_is_patch() {
+            None
         } else {
             self.machine.stop.map(|s| s.to_string())
         }
@@ -179,7 +186,7 @@ impl Trace {
         for n in 0..count {
             // A user can edit RAM at a halt. Replay the edit even though
             // the CPU cannot retire any more instructions on this branch.
-            let next_is_patch = self.events.get(self.cursor).is_some_and(|d| d.patch);
+            let next_is_patch = self.next_is_patch();
             if (self.machine.stop.is_some() && !next_is_patch) || self.cursor == LIMIT {
                 break;
             }
@@ -195,6 +202,25 @@ impl Trace {
             }
         }
         self.reason()
+    }
+    // Count the live buffers as well as spare Vec capacity. Shared ELF
+    // metadata, allocator bookkeeping and the JS view are outside this total.
+    pub fn allocated_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.machine.ram.capacity()
+            + self.events.capacity() * size_of::<Delta>()
+            + self.checkpoints.capacity() * size_of::<Machine>()
+            + self
+                .checkpoints
+                .iter()
+                .map(|m| m.ram.capacity())
+                .sum::<usize>()
+            + self.pixels.capacity() * size_of::<Vec<u32>>()
+            + self
+                .pixels
+                .iter()
+                .map(|p| p.capacity() * size_of::<u32>())
+                .sum::<usize>()
     }
     // Logical, initialized storage. Excludes Vec spare capacity, allocator and live machine.
     pub fn trace_bytes(&self) -> usize {

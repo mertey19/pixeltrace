@@ -1,0 +1,67 @@
+{
+  "sha256": "6ca240842fa9990e008d679d53805a8ad72ebc311b3dd3a99830405fdfe9094a",
+  "file": "tiles.c",
+  "source": "#include <stdint.h>\n\n__attribute__((section(\".screen\")))\nvolatile uint8_t framebuffer[128 * 96];\n\nint main(void) {\n    for (unsigned y = 0; y < 96; ++y) {\n        for (unsigned x = 0; x < 128; ++x) {\n            unsigned tile = (x >> 3) ^ (y >> 3);\n            framebuffer[(y << 7) + x] = (tile & 1) ? 243 : 44;\n        }\n    }\n    return 0;\n}\n",
+  "rows": [
+    [
+      4116,
+      4120,
+      6
+    ],
+    [
+      4120,
+      4140,
+      6
+    ],
+    [
+      4140,
+      4144,
+      7
+    ],
+    [
+      4144,
+      4152,
+      7
+    ],
+    [
+      4164,
+      4168,
+      10
+    ],
+    [
+      4168,
+      4172,
+      8
+    ],
+    [
+      4172,
+      4176,
+      10
+    ],
+    [
+      4176,
+      4180,
+      8
+    ],
+    [
+      4180,
+      4184,
+      9
+    ],
+    [
+      4184,
+      4188,
+      10
+    ],
+    [
+      4196,
+      4200,
+      10
+    ],
+    [
+      4200,
+      4208,
+      13
+    ]
+  ]
+}

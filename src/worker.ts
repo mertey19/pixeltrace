@@ -6,6 +6,9 @@ import repeat from '../programs/repeat.elf?bytes'
 import repeatMap from '../programs/repeat.json?raw'
 import {
   guidePixel,
+  width,
+  MAX_ELF,
+  MAX_MAP,
   type Branch,
   type Command,
   type Info,
@@ -15,111 +18,201 @@ import {
   type View,
 } from './protocol'
 
+import { Branches } from './Branches'
+
 initSync({ module: moduleBytes as BufferSource })
 const OFF = 0xffffffff
-let original: Engine, experiment: Engine | undefined, info: Info
-let branch: Branch = 'Original',
-  program: Program = 'harbor'
+
+let session = 0,
+  branches: Branches,
+  info: Info,
+  program: Program = 'harbor',
+  filename = ''
 let pixel = guidePixel,
-  memory = 0
+  memory = 0,
+  historySkip = 0
 let running = false,
   timer: ReturnType<typeof setTimeout> | undefined
 let brk: number | null = null,
-  watch: number | null = null
-let reason: string | null = null,
-  pendingCompare = false
-const active = () => (branch === 'Original' ? original : experiment!)
-const inspect = (engine = active()): View => JSON.parse(engine.view(pixel, memory))
+  watch: number | null = null,
+  reason: string | null = null
+let undone: View['register'] = null
+type Pair = { left: Branch; right: Branch }
+let pending: Pair | undefined
+const active = () => branches.entry().engine
+const inspect = (engine = active()): View => JSON.parse(engine.page_view(pixel, memory, historySkip))
+
 function result(engine: Engine): Result {
-  const { time, end } = inspect(engine)
-  engine.seek(end)
-  const { stats, patches, strideValue, stop } = inspect(engine)
-  const frame = engine.frame()
-  engine.seek(time)
-  return { stats, patches, strideValue, stop, frame }
+  const time = engine.time()
+  engine.seek(engine.end())
+  try {
+    const { stats, patches, strideValue, stop, read } = inspect(engine)
+    return { stats, patches, strideValue, stop, frame: engine.frame(), loaded: read?.value ?? null }
+  } finally {
+    engine.seek(time)
+  }
 }
-function send(action: Snapshot['action'], compare = false, error?: string) {
-  const view = inspect()
-  const frame = active().frame()
+// Only the bundled harbor binary has this known one-load loop.
+function timingExperiment() {
+  const original = branches.entry('Original').engine
+  const { read, time } = inspect(original)
+  const stride = info.stride
+  if (program !== 'harbor' || !read || stride === null)
+    throw Error('Select the bundled harbor program first.')
+  function measure(cursor: number, address: number) {
+    original.seek(cursor)
+    const trial = original.fork(address, 4, width)
+    try {
+      trial.run(info.limit, OFF, OFF, false)
+      return result(trial)
+    } finally {
+      trial.free()
+    }
+  }
+  try {
+    return {
+      original: result(original),
+      before: measure(read.id - 1, stride),
+      after: measure(read.id, stride),
+    }
+  } finally {
+    original.seek(time)
+  }
+}
+
+function send(action: Snapshot['action'], pair?: Pair, error?: string) {
+  const engine = active()
+  const list = branches.list()
   const message: Snapshot = {
-    ...view,
+    ...inspect(),
+    heat: engine.heatmap(),
+    frame: engine.frame(),
     info,
-    frame,
+    undone,
     program,
-    branch,
+    filename,
+    session,
+    branches: list,
+    branch: branches.active,
     running,
     reason,
     watch,
     brk,
-    hasFork: !!experiment,
+    hasFork: list.length > 1,
     action,
     error,
   }
-  if (compare && experiment) {
-    message.comparison = { original: result(original), experiment: result(experiment) }
+  if (pair) {
+    if (pair.left === pair.right) throw Error('Select two different branches.')
+    message.comparison = {
+      left: branches.describe(pair.left),
+      right: branches.describe(pair.right),
+      original: result(branches.entry(pair.left).engine),
+      experiment: result(branches.entry(pair.right).engine),
+    }
   }
-  self.postMessage(message)
+  if (action === 'timing' && !error) message.timing = timingExperiment()
+  self.postMessage(message, { transfer: [message.heat.buffer, message.frame.buffer] })
 }
 function pause() {
   clearTimeout(timer)
   running = false
 }
 function batch(initial = false, resume = false) {
-  reason = active().run(initial ? 4096 : 768, brk ?? OFF, watch ?? OFF, resume) ?? null
+  const e = active()
+  const count = Math.min(initial ? 4096 : 768, branches.budget())
+  reason = e.run(count, brk ?? OFF, watch ?? OFF, resume) ?? null
+  if (!reason && !branches.budget()) reason = 'Session event limit reached'
   if (reason) {
     pause()
-    const compare = pendingCompare && !!inspect().stop
-    if (compare) pendingCompare = false
-    send(initial ? 'load' : 'tick', compare)
-    return
+    const finished = e.finished()
+    const pair = finished ? pending : undefined
+    if (finished) pending = undefined
+    return send(initial ? 'load' : 'tick', pair)
   }
   if (!initial) send('tick')
   timer = setTimeout(() => batch(initial), initial ? 0 : 12)
 }
-function handle(cmd: Command) {
-  if (cmd.type === 'load') {
-    pause()
-    original?.free()
-    experiment?.free()
-    experiment = undefined
-    branch = 'Original'
-    program = cmd.program
-    original = program === 'harbor' ? new Engine(harbor, harborMap) : new Engine(repeat, repeatMap)
-    pixel = program === 'harbor' ? guidePixel : 17 * 128 + 42
-    info = JSON.parse(original.info())
-    memory = info.stride ?? info.screen + pixel
-    brk = watch = null
-    pendingCompare = false
-    running = true
-    return batch(true)
+
+// Construct and validate the replacement before changing the active session.
+function install(next: Engine, source: Program, name: string) {
+  let metadata: Info
+  try {
+    metadata = JSON.parse(next.info())
+  } catch (error) {
+    next.free()
+    throw error
   }
+  pause()
+  branches?.free()
+  branches = new Branches(next)
+  program = source
+  filename = name
+  session++
+  info = metadata
+  pixel = program === 'harbor' ? guidePixel : program === 'repeat' ? 17 * 128 + 42 : 0
+  memory = info.stride ?? info.screen + pixel
+  historySkip = 0
+  brk = watch = reason = undone = null
+  pending = undefined
+  running = true
+  batch(true)
+}
+async function importElf(file: File, map?: File) {
+  if (file.size > MAX_ELF) throw Error('ELF exceeds 2 MiB.')
+  if (map && map.size > MAX_MAP) throw Error('Source map exceeds 128 KiB.')
+  const binary = new Uint8Array(await file.arrayBuffer())
+  const mapping = map ? await map.text() : ''
+  return new Engine(binary, mapping)
+}
+function handle(cmd: Exclude<Command, { type: 'import' }>) {
+  if (cmd.type === 'load') {
+    const next = cmd.program === 'harbor' ? new Engine(harbor, harborMap) : new Engine(repeat, repeatMap)
+    return install(next, cmd.program, cmd.program + '.elf')
+  }
+  if (
+    !['select', 'points', 'inspect', 'compare', 'timing', 'return', 'rename', 'history'].includes(
+      cmd.type,
+    )
+  )
+    undone = null
+  if (!['history', 'inspect', 'rename', 'points'].includes(cmd.type)) historySkip = 0
   if (cmd.type === 'select') pixel = cmd.pixel
   else if (cmd.type === 'inspect') memory = cmd.address
+  else if (cmd.type === 'history') historySkip = cmd.skip
   else if (cmd.type === 'points') {
     brk = cmd.brk
     watch = cmd.watch
+  } else if (cmd.type === 'rename') branches.rename(cmd.branch, cmd.name)
+  else if (cmd.type === 'timing' || cmd.type === 'return') {
+    pause()
+    return send(cmd.type)
   } else if (cmd.type === 'compare') {
     pause()
-    send('compare', true)
-    return
+    const left = cmd.left ?? 'Original'
+    const right =
+      cmd.right ??
+      (branches.active === left ? branches.list().find((b) => b.id !== left)?.id : branches.active)
+    if (!right) throw Error('No experiment')
+    return send('compare', { left, right })
   } else {
     pause()
     const e = active()
     const resume = reason === 'Breakpoint'
     reason = null
     switch (cmd.type) {
-      case 'run': {
-        const current = inspect()
-        if (current.stop && current.time === current.end) e.seek(0)
+      case 'run':
+        if (e.finished()) e.seek(0)
         running = true
         return batch(false, resume)
-      }
       case 'pause':
         break
       case 'back':
+        undone = inspect().register
         e.back()
         break
       case 'step':
+        if (!branches.budget()) throw Error('Session event limit reached')
         e.step()
         break
       case 'reset':
@@ -137,30 +230,47 @@ function handle(cmd: Command) {
         memory = info.stride
         break
       }
+      case 'delete':
+        branches.remove(cmd.branch)
+        pending = undefined
+        break
       case 'switch':
-        if (cmd.branch === 'Experiment' && !experiment) throw Error('No experiment')
-        branch = cmd.branch
-        pendingCompare = false
+        branches.switch(cmd.branch)
+        pending = undefined
         break
       case 'fork': {
-        const next = e.fork(cmd.address, cmd.width, cmd.value)
-        experiment?.free()
-        experiment = next
-        if (branch === 'Original') original.seek(inspect(original).end)
-        branch = 'Experiment'
-        pendingCompare = running = true
+        const parent = branches.active
+        branches.fork(cmd.address, cmd.width, cmd.value)
+        if (parent === 'Original') e.seek(e.end())
+        pending = { left: parent, right: branches.active }
+        running = true
         return batch()
       }
     }
   }
   send(cmd.type)
 }
-self.onmessage = (message: MessageEvent<Command>) => {
+
+let request = 0
+self.onmessage = async ({ data }: MessageEvent<Command>) => {
   try {
-    handle(message.data)
+    if (data.type === 'import') {
+      const id = ++request
+      const candidate = await importElf(data.file, data.map)
+      if (id !== request) {
+        candidate.free()
+        return
+      }
+      return install(candidate, 'custom', data.file.name)
+    }
+    if (data.type === 'load') request++
+    handle(data)
   } catch (error) {
-    pause()
-    if (original) send(message.data.type, false, String(error))
-    else self.postMessage({ error: String(error) })
+    if (data.type === 'import' || data.type === 'load') {
+      self.postMessage({ error: String(error) })
+    } else {
+      pause()
+      send(data.type, undefined, String(error))
+    }
   }
 }

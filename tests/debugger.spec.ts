@@ -4,7 +4,8 @@ import { resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { Engine, initSync } from '../src/wasm/pixeltrace.js'
-import { fmt, hex, type View } from '../src/protocol'
+import { Branches } from '../src/Branches'
+import { fmt, hex, MAX_EVENTS, type View } from '../src/protocol'
 
 const read = (path: string) => readFileSync(resolve(path))
 initSync({ module: new Uint8Array(read('src/wasm/pixeltrace_bg.wasm')) })
@@ -184,7 +185,7 @@ test('pause, step, back, seek, breakpoint, watchpoint, register drawer and repea
   await expect(event(page)).toHaveValue('0')
   await page.getByLabel('Program').selectOption('repeat')
   await expect(page.locator('.status')).toHaveText('EBREAK')
-  await expect(page.locator('.screen-panel > .coordinates')).toContainText('(42, 17)')
+  await expect(page.locator('.viewport > .coordinates')).toContainText('(42, 17)')
   await expect(page.getByTestId('write')).toHaveCount(2)
   await expect(page.getByTestId('write').last().locator('.swatch')).toHaveText(['255', '255'])
 })
@@ -213,7 +214,7 @@ test('enlarged canvas and a byte edit at a halt survive undo and replay', async 
   await expect(page.getByTestId('changed')).toHaveText('1 pixel changed')
   await expect(page.locator('.result').last().locator('dd').first()).toHaveText('12,288')
   await button(page, 'Debugger').click()
-  const pos = page.locator('.screen-panel > .coordinates')
+  const pos = page.locator('.viewport > .coordinates')
   await expect(pos).toContainText('Index 255')
   await expect(page.locator('.empty')).toBeVisible()
   await button(page, 'Back').click()
@@ -256,10 +257,10 @@ test.describe('high DPI and narrow screens', () => {
     await page.screenshot({ path: 'test-results/compact.png', scale: 'css' })
     await pixel(page, 127, 95)
     await expect(page.locator('.empty')).toContainText('No CPU writes')
-    await expect(page.locator('.screen-panel > .coordinates')).toContainText('(127, 95)')
+    await expect(page.locator('.viewport > .coordinates')).toContainText('(127, 95)')
     await page.setViewportSize({ width: 390, height: 844 })
     await pixel(page, 13, 29)
-    await expect(page.locator('.screen-panel > .coordinates')).toContainText('(13, 29)')
+    await expect(page.locator('.viewport > .coordinates')).toContainText('(13, 29)')
     await button(page, 'Guided demo').click()
     await pixel(page, 63, 64)
     await expect(page.locator('.guide')).toContainText('Write history')
@@ -274,4 +275,389 @@ test.describe('high DPI and narrow screens', () => {
     await page.screenshot({ path: 'test-results/mobile-compare.png', scale: 'css', fullPage: true })
     expect(await page.evaluate(() => document.body.scrollWidth)).toBe(390)
   })
+})
+
+async function seek(page: Page, time: number) {
+  await event(page).fill(String(time))
+  await event(page).press('Enter')
+  await expect(event(page)).toHaveValue(fmt(time))
+}
+test('Run crosses a halt exactly at the worker budget', async ({ page }) => {
+  await open(page)
+  await pixel(page, 127, 95)
+  await button(page, 'RAM').click()
+  await button(page, 'Pixel').click()
+  const value = baseline.at(-1)! ^ 255
+  await page.getByLabel('RAM value').fill(String(value))
+  await button(page, 'Fork & run').click()
+  await button(page, 'Debugger').click()
+  for (const offset of [768, 767, 769]) {
+    await seek(page, full.end - offset)
+    await button(page, 'Run').click()
+    await expect(event(page)).toHaveValue(fmt(full.end + 1))
+    await expect(page.locator('.status')).toHaveText('EBREAK')
+    const expected = baseline.slice()
+    expected[expected.length - 1] = value
+    await frameEquals(page, expected)
+    await expect(page.getByTestId('write')).toHaveCount(0)
+  }
+})
+test('RAM code edit separates live instructions from recorded stores', async ({ page }) => {
+  await open(page)
+  await button(page, 'RAM').click()
+  await page.getByLabel('RAM address').fill(hex(last.pc))
+  await button(page, 'Go').click()
+  const word = full.code.find((i) => i.pc === last.pc)!.word
+  await expect(page.getByLabel('RAM value')).toHaveValue(String(word))
+  await page.getByLabel('RAM value').fill('0x00000013')
+  await button(page, 'Fork & run').click()
+  await button(page, 'Debugger').click()
+  const row = page
+    .locator('.asm-row')
+    .filter({ hasText: hex(last.pc) })
+    .filter({ has: page.locator('.address', { hasText: hex(last.pc) }) })
+  await expect(row).toContainText('addi')
+  await expect(row).toContainText('Modified instruction')
+  await expect(row.locator('.loc')).not.toHaveText('L' + last.line)
+  await expect(page.locator('.source-row.current')).toHaveCount(0)
+  await expect(page.getByTestId('write').last()).toContainText('harbor.c:' + last.line)
+  await button(page, 'Back').click()
+  await expect(row.locator('.loc')).toHaveText('L' + last.line)
+  await button(page, 'Step').click()
+  await expect(row).toContainText('Modified instruction')
+  await page.getByLabel('Branch', { exact: true }).selectOption('Original')
+  await expect(row.locator('.loc')).toHaveText('L' + last.line)
+})
+
+test('guide keeps the click target fixed when its hint changes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open(page)
+  await button(page, 'Guided demo').click()
+  await expect(page.locator('aside.guide')).toContainText('Write history')
+  const canvas = page.locator('canvas[aria-label="Framebuffer"]')
+  const start = await canvas.boundingBox()
+  await pixel(page, 13, 29)
+  await expect(button(page, 'Return to (63, 64)')).toBeVisible()
+  expect(await canvas.boundingBox()).toEqual(start)
+  await pixel(page, 63, 64)
+  await expect(page.locator('aside.guide')).toContainText('Write history')
+})
+
+test('heatmap tracks history and the live patch comparison preserves the experiment', async ({
+  page,
+}) => {
+  await open(page)
+  expect(full.stats).toEqual({ writes: 12288, unique: 12193, overlaps: 95, untouched: 95 })
+  expect([first.value, last.value]).toEqual([243, 241])
+  expect(changed).toBe(9210)
+  const heat = button(page, 'Write heatmap')
+  await heat.click()
+  const counts = page.locator('.heat-key span')
+  await expect(counts).toHaveText(['None 95', 'Once 12,098', 'Multiple 95'])
+  const bucket = () =>
+    page
+      .locator('canvas[aria-label=Framebuffer]')
+      .evaluate((el: HTMLCanvasElement) =>
+        Array.from(el.getContext('2d')!.getImageData(63, 64, 1, 1).data),
+      )
+  const twice = await bucket()
+  await seek(page, first.id)
+  const once = await bucket()
+  await button(page, 'Reset').click()
+  await expect(counts).toHaveText(['None 12,288', 'Once 0', 'Multiple 0'])
+  expect(new Set([twice, once, await bucket()].map((v) => String(v))).size).toBe(3)
+  await button(page, 'Last event').click()
+  await button(page, 'Find stride read').click()
+  await button(page, 'Before load').click()
+  await patch(page)
+  await frameEquals(page, raw, 'Experiment')
+  await button(page, 'Debugger').click()
+  await heat.click()
+  await expect(counts).toHaveText(['None 0', 'Once 12,288', 'Multiple 0'])
+  await heat.click()
+  const end = Number(await page.getByLabel('Execution timeline').getAttribute('max'))
+  await expect(event(page)).toHaveValue(fmt(end))
+  // Back completes when the CPU worker publishes the rewound snapshot.
+  await button(page, 'Back').click()
+  await expect(event(page)).toHaveValue(fmt(end - 1))
+  await button(page, 'Patch before vs after').click()
+  await expect(page.locator('.timing-diff')).toHaveText([
+    'Reference frame',
+    '9,210 pixels changed',
+    '0 pixels changed',
+  ])
+  await expect(page.locator('.metrics dd')).toHaveText([
+    '127',
+    '127',
+    '95',
+    '128',
+    '128',
+    '0',
+    '128',
+    '127',
+    '95',
+  ])
+  await frameEquals(page, baseline, 'Original')
+  await frameEquals(page, raw, 'Before load')
+  await frameEquals(page, baseline, 'After load')
+  await button(page, 'Debugger').click()
+  await expect(event(page)).toHaveValue(fmt(end - 1))
+  await expect(page.getByLabel('Branch', { exact: true })).toHaveValue('Experiment')
+  await frameEquals(page, raw)
+  await page.getByLabel('Program').selectOption('repeat')
+  await expect(page.locator('.viewport > .coordinates')).toContainText('(42, 17)')
+  await expect(button(page, 'Patch before vs after')).toHaveCount(0)
+  await heat.click()
+  await expect(counts).toHaveText(['None 12,287', 'Once 0', 'Multiple 1'])
+  await page.getByTestId('write').last().click()
+  await button(page, 'Back').click()
+  await expect(counts).toHaveText(['None 12,287', 'Once 1', 'Multiple 0'])
+})
+test('register panel reports the actual transition in both directions', async ({ page }) => {
+  await open(page)
+  await button(page, 'Reset').click()
+  await button(page, 'Registers').click()
+  await expect(page.locator('.reg-change')).toHaveText('No register change')
+  const ref = new Engine(read('programs/harbor.elf'), '')
+  let found = false
+  try {
+    for (let i = 0; i < 16; i++) {
+      const prev: View = JSON.parse(ref.view(0, 0))
+      ref.step()
+      const cur: View = JSON.parse(ref.view(0, 0))
+      await button(page, 'Step').click()
+      await expect(event(page)).toHaveValue(fmt(i + 1))
+      const n = cur.regs.findIndex((r, k) => r !== prev.regs[k])
+      if (n === -1) {
+        await expect(page.locator('.reg-change')).toHaveText('No register change')
+        continue
+      }
+      expect(n).toBeGreaterThan(0)
+      const a = hex(prev.regs[n], 8),
+        b = hex(cur.regs[n], 8)
+      await expect(page.locator('.reg-change')).toContainText(a + ' → ' + b)
+      await button(page, 'Back').click()
+      await expect(page.locator('.reg-change')).toContainText('Undo #' + (i + 1))
+      await expect(page.locator('.reg-change')).toContainText(b + ' → ' + a)
+      found = true
+      break
+    }
+    expect(found).toBe(true)
+  } finally {
+    ref.free()
+  }
+})
+test('Arcade controls stay reachable on desktop and mobile', async ({ page }) => {
+  await open(page)
+  for (const width of [1440, 1120, 911, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 960 })
+    await expect.poll(() => page.evaluate(() => document.body.scrollWidth)).toBe(width)
+    for (const name of [
+      'Guided demo',
+      'Patch before vs after',
+      'Write heatmap',
+      'Run',
+      'Back',
+      'Reset',
+      'Watchpoint',
+    ]) {
+      await button(page, name).click({ trial: true, timeout: 2200 })
+    }
+    await button(page, 'Patch before vs after').click()
+    await expect(page.locator('.timing-diff')).toHaveCount(3)
+    expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width)
+    await button(page, 'Debugger').click()
+    await expect(page.locator('.status')).toHaveText('EBREAK')
+  }
+})
+
+async function importElf(page: Page, name: string, map?: string) {
+  await button(page, 'Open ELF or C').click()
+  await page.getByLabel('ELF file').setInputFiles('programs/' + name + '.elf')
+  if (map) await page.getByLabel('Source map (optional)').setInputFiles('programs/' + map + '.json')
+  await button(page, 'Load ELF').click()
+  await expect(page.locator('dialog.tools')).not.toBeAttached()
+  await expect(page.getByLabel('Program')).toHaveValue('custom')
+  await expect(page.locator('.status')).toHaveText('EBREAK')
+}
+test('invalid ELF and oversize input leave the running session intact', async ({ page }) => {
+  await open(page)
+  await seek(page, last.id)
+  await button(page, 'Open ELF or C').click()
+  const file = page.getByLabel('ELF file')
+  await file.setInputFiles({
+    name: 'bad.elf',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from([3, 2, 1]),
+  })
+  await button(page, 'Load ELF').click()
+  await expect(page.getByRole('alert')).toContainText('Truncated ELF')
+  await file.setInputFiles({
+    name: 'huge.elf',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.alloc(2 * 1024 * 1024 + 1),
+  })
+  await button(page, 'Load ELF').click()
+  await expect(page.getByRole('alert')).toContainText('2 MiB')
+  await button(page, 'Close workspace').click()
+  await expect(event(page)).toHaveValue(fmt(last.id))
+  await expect(page.getByTestId('write')).toHaveCount(2)
+  await button(page, 'Step').click()
+  await expect(event(page)).toHaveValue(fmt(last.id + 1))
+})
+test('external ELF with and without a matching source map', async ({ page }) => {
+  await open(page)
+  await importElf(page, 'tiles')
+  await expect(page.locator('.source-pane')).toHaveCount(0)
+  await expect(button(page, 'Find stride read')).toHaveCount(0)
+  await expect(button(page, 'Patch before vs after')).toHaveCount(0)
+  const expected = Uint8Array.from({ length: 128 * 96 }, (_, p) =>
+    (((p % 128) >> 3) ^ ((p >> 7) >> 3)) & 1 ? 243 : 44,
+  )
+  await frameEquals(page, expected)
+  await importElf(page, 'tiles', 'tiles')
+  await expect(page.locator('.source-pane')).toContainText('tiles.c')
+  await frameEquals(page, expected)
+  for (const map of [undefined, 'repeat']) {
+    await importElf(page, 'harbor', map)
+    await expect(page.locator('.source-pane')).toHaveCount(0)
+    await expect(button(page, 'Patch before vs after')).toHaveCount(0)
+    await button(page, 'Find stride read').click()
+    await expect(event(page)).toHaveValue(String(full.read!.id))
+    await button(page, 'Before load').click()
+    await expect(page.getByLabel('RAM value')).toHaveValue('127')
+  }
+})
+test('independent named branches, pair comparison, limits and deletion', async ({ page }) => {
+  await open(page)
+  async function forkAtRead() {
+    await button(page, 'Find stride read').click()
+    await button(page, 'Before load').click()
+    await patch(page)
+    await button(page, 'Debugger').click()
+  }
+  await forkAtRead()
+  const branch = page.getByLabel('Branch', { exact: true })
+  await button(page, 'Manage branches').click()
+  const session = page.locator('.tools')
+  await expect(session).toContainText('forked at #' + fmt(full.read!.id - 1))
+  await expect(session).toContainText('127 → 128')
+  await expect(session).toContainText('bytes')
+  await page.getByLabel('Branch name').fill('Aligned')
+  await button(page, 'Rename').click()
+  await expect(session.locator('.branch-title b').last()).toHaveText('Aligned')
+  await button(page, 'Close workspace').click()
+  await seek(page, full.read!.id - 1)
+  await button(page, 'RAM').click()
+  await expect(page.getByLabel('RAM value')).toHaveValue('127')
+  await button(page, 'RAM').click()
+  await button(page, 'Last event').click()
+  await branch.selectOption('Original')
+  await button(page, 'Find stride read').click()
+  await button(page, 'RAM').click()
+  await patch(page)
+  await button(page, 'Debugger').click()
+  await expect(branch).toHaveValue('Experiment 2')
+  await button(page, 'Manage branches').click()
+  await page.getByLabel('Left branch').selectOption({ label: 'Aligned' })
+  await page.getByLabel('Right branch').selectOption('Experiment 2')
+  await button(page, 'Compare pair').click()
+  await frameEquals(page, raw, 'Aligned')
+  await frameEquals(page, baseline, 'Experiment 2')
+  await expect(page.getByTestId('changed')).toHaveText('9,210 pixels changed')
+  await button(page, 'Debugger').click()
+  await forkAtRead()
+  await expect(branch).toHaveValue('Experiment 3')
+  await button(page, 'RAM').click()
+  await page.getByLabel('RAM value').fill('119')
+  await button(page, 'Fork & run').click()
+  await expect(page.getByRole('alert')).toContainText('Branch limit reached')
+  await button(page, 'Manage branches').click()
+  await expect(session.locator('.branch-item')).toHaveCount(4)
+  await expect(session.locator('.branch-item').first().getByText('Delete')).toHaveCount(0)
+  const child = page.getByRole('region', { name: 'Experiment 3', exact: true })
+  await expect(child).toContainText('Experiment 2 · forked at')
+  await child.getByText('Delete', { exact: true }).click()
+  await button(page, 'Confirm delete').click()
+  await expect(session.locator('.branch-item')).toHaveCount(3)
+  await button(page, 'Close workspace').click()
+  await expect(branch).toHaveValue('Experiment 2')
+  await branch.selectOption({ label: 'Aligned' })
+  await expect(page.getByTestId('write')).toHaveCount(1)
+  await frameEquals(page, raw)
+  await branch.selectOption('Original')
+  await expect(page.getByTestId('write')).toHaveCount(2)
+  await frameEquals(page, baseline)
+})
+
+test('shared event budget bounds persistent traces and deletion makes space again', () => {
+  const root = new Engine(read('programs/harbor.elf'), '')
+  const entries = new Branches(root)
+  try {
+    const pc = (JSON.parse(root.view(0, 0)) as View).pc
+    const limit = JSON.parse(root.info()).limit
+    expect(entries.budget()).toBe(MAX_EVENTS)
+    for (let i = 0; i < 2; i++) {
+      entries.switch('Original')
+      entries.fork(pc, 4, 0x6f) // jal x0, 0
+      const e = entries.entry().engine
+      expect(e.run(entries.budget(), 0xffffffff, 0xffffffff, false)).toBe('Trace limit reached')
+      expect(e.end()).toBe(limit)
+    }
+    expect(entries.remaining()).toBe(0)
+    const occupied = entries.list().reduce((a, b) => a + b.bytes, 0)
+    expect(occupied).toBeLessThan(96 * 1024 * 1024)
+    entries.switch('Original')
+    expect(() => entries.fork(pc, 4, 0x13)).toThrow(/event limit/)
+    expect(() => entries.remove('Original')).toThrow()
+    expect(() => entries.rename('Original', 'New')).toThrow()
+    entries.remove('Experiment')
+    expect(entries.remaining()).toBe(limit)
+    expect(entries.list().reduce((a, b) => a + b.bytes, 0)).toBeLessThan(occupied)
+    entries.fork(pc, 4, 0x13)
+    expect(entries.list()).toHaveLength(3)
+  } finally {
+    entries.free()
+  }
+})
+
+test('the browser can replay two edits made after EBREAK one event at a time', async ({ page }) => {
+  await open(page)
+  await pixel(page, 127, 95)
+  const start = baseline.at(-1)!
+  for (const next of [start ^ 255, start ^ 31]) {
+    await button(page, 'RAM').click()
+    await button(page, 'Pixel').click()
+    await page.getByLabel('RAM value').fill(String(next))
+    await button(page, 'Fork & run').click()
+    await button(page, 'Debugger').click()
+  }
+  await seek(page, full.end - 768)
+  await button(page, 'Watchpoint').click()
+  await button(page, 'Run').click()
+  await expect(event(page)).toHaveValue(fmt(full.end + 2))
+  await expect(page.locator('.viewport > .coordinates')).toContainText('Index ' + (start ^ 31))
+  await button(page, 'Back').click()
+  await expect(page.locator('.viewport > .coordinates')).toContainText('Index ' + (start ^ 255))
+  await button(page, 'Back').click()
+  await expect(page.locator('.viewport > .coordinates')).toContainText('Index ' + start)
+  await button(page, 'Step').click()
+  await button(page, 'Step').click()
+  await expect(event(page)).toHaveValue(fmt(full.end + 2))
+  await expect(page.getByTestId('write')).toHaveCount(0)
+})
+test('the guide can restart from repeat and program tools fit a phone', async ({ page }) => {
+  await open(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByLabel('Program').selectOption('repeat')
+  await expect(page.locator('.monitor-text')).toContainText('(42, 17)')
+  await button(page, 'Guided demo').click()
+  await expect(page.locator('.guide')).toContainText('Write history')
+  await button(page, 'Open ELF or C').click()
+  for (const label of ['Open ELF', 'C editor', 'Branches']) {
+    await button(page, label).click()
+    expect(await page.locator('dialog.tools').evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(true)
+  }
+  await button(page, 'Close workspace').click()
+  await expect(page.locator('.guide')).toContainText('Write history')
 })

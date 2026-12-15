@@ -4,14 +4,18 @@ import { readFileSync, writeFileSync } from 'node:fs'
 const read = (file) => readFileSync('dist/' + file, 'utf8')
 const html = read('index.html')
   .replace(
-    /<script type="module"[^>]+src="\/([^"]+)"[^>]*><\/script>/g,
+    /<script type="module"[^>]+src="\/pixeltrace\/(assets\/[^"]+)"[^>]*><\/script>/g,
     (_, src) => '<script type="module">' + read(src).replaceAll('</script', '<\\/script') + '</script>',
   )
   .replace(
-    /<link rel="stylesheet"[^>]+href="\/([^"]+)"[^>]*>/g,
+    /<link rel="stylesheet"[^>]+href="\/pixeltrace\/(assets\/[^"]+)"[^>]*>/g,
     (_, href) => '<style>' + read(href) + '</style>',
   )
-if (html.includes('="/assets/') || !html.includes('<style>') || html.length < 100000) {
+if (
+  /\b(?:src|href)="\/(?:pixeltrace\/)?assets\//.test(html) ||
+  !html.includes('<style>') ||
+  html.length < 100000
+) {
   throw new Error('Unresolved entry assets')
 }
 const bundled = [
