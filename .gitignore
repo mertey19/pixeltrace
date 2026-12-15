@@ -1,0 +1,13 @@
+.tools/
+.venv/
+node_modules/
+dist/
+target/
+test-results/
+playwright-report/
+__pycache__/
+*.pyc
+*.log
+.vite/
+.DS_Store
+/PixelTrace.zip
