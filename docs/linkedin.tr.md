@@ -1,17 +1,15 @@
-# LinkedIn paylaşım taslağı
+# LinkedIn taslağı
 
-Bir pikselin rengini hangi C satırı değiştirdi? Peki görüntünün iki farklı satırı aynı piksele yazdıysa bunu nasıl kanıtlarım?
+RAM'deki 127'yi 128 yaptım. Deniz feneri hâlâ eğriydi.
 
-Bu soruları araştırırken PixelTrace'i geliştirdim. Rust ile bir RV32I işlemci emülatörü yazdım, WebAssembly'ye derledim ve tarayıcıda çalışan bir hata ayıklayıcıya bağladım.
+Aynı değişikliği bir komut önce yapınca görüntü düzeldi.
 
-Demoda bir C programı gece limanı çiziyor. Ekran her satır için 128 bayt okurken program 127 bayt ilerliyor. Sonuçta deniz feneri yana yatıyor.
+PixelTrace için hazırladığım örnekte bir C programı, 128 piksel genişliğindeki bir resmi belleğe kopyalıyor. Satır başına 127 bayt ilerlediği için her satırın son pikselinin üzerine bir sonraki satırın ilk pikseli geliyor.
 
-(63, 64) pikselini seçtiğimde aynı makine komutunun iki ayrı yürütmesini görüyorum. Aynı RAM adresine önce 243, sonra 241 yazılmış. DWARF satır bilgisinden C koduna dönüp satır genişliğinin okunduğu komutu bulabiliyorum.
+İki deneme arasındaki tek fark, işlemcinin o sayıyı ne zaman okuduğu. İlkinde 127 çoktan bir yazmaca kopyalanmıştı. Döngü her satırda o kopyayı kullanıyordu.
 
-En öğretici kısım yamanın zamanlamasıydı. İşlemci değeri okuduktan sonra RAM'i düzeltince görüntü hiç değişmedi. Bir komut geri gidip aynı yamayı yüklemeden önce uyguladığımda ise 12.288 pikselin tamamı kaynak görüntüyle birebir eşleşti.
+Bu anı tarayıcıda inceleyebilmek için Rust'ta bir RISC-V emülatörü yazıp WebAssembly'ye derledim. Görüntüde bir piksele tıklayınca o adrese yazan komutları ve karşılık gelen C satırını görebiliyorum. Bir komut geri gidip RAM'i değiştirince de iki çalışmayı yan yana karşılaştırabiliyorum.
 
-Projede geri sarma için küçük değişiklik kayıtları ve periyodik kontrol noktaları kullandım. Rust testlerinde işlemciyi ve geçmişi, Playwright ile çevrimdışı tarayıcı akışını doğruladım.
+Kodu denemek isteyenler için örnekteki piksel (63, 64). Yazma geçmişinde aynı adresi iki kez göreceksiniz.
 
-Siz bu hatayı incelerken ilk olarak hangi adrese bir yazma watchpoint'i koyardınız?
-
-#Rust #RISCV #WebAssembly #Debugging #BilgisayarMühendisliği
+https://github.com/mertey19/pixeltrace

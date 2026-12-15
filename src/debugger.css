@@ -566,7 +566,7 @@ kbd {
 .metrics {
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: 0.8fr 1fr 1.45fr 0.9fr;
+  grid-template-columns: 0.8fr 1.17fr 1.22fr 0.9fr;
   gap: 8px;
   padding: 18px 16px;
 }

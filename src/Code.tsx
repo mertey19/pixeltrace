@@ -131,7 +131,9 @@ export function Code({ state: s, mode, send, find, before, clear, visible }: Pro
         {read && (
           <div className="read-notice">
             <span>
-              Loaded <strong>{read.value}</strong> from <b>stride</b> at {hex(s.info.stride!)}
+              <b>stride</b> at {hex(s.info.stride!)} →{' '}
+              {s.lastReg !== null && <>{s.info.abi[s.lastReg]} = </>}
+              <strong>{read.value}</strong>
             </span>
             <button className="primary" onClick={before}>
               <ArrowLeftToLine />

@@ -1,95 +1,119 @@
-# PixelTrace engineering notes
+# PixelTrace internals
 
-## Two build paths meet in the browser
+The browser loads two binaries. One is the debugger, a [Rust library](../core/bridge.rs) compiled to WebAssembly. The other is a RISC-V program compiled from C. The debugger interprets the RISC-V instructions in a [worker](../src/worker.ts). React gets a snapshot of the machine and a copy of the 12,288 framebuffer bytes.
 
-```text
-harbor.py ──> harbor.inc ─┐
-                          ├─ Clang + LLD ─> ELF ─> DWARF 4 line rows + SHA-256
-start.S + link.ld + C ────┘                   │             │
-                                             └──────┬──────┘
-Rust core ──> wasm32-unknown-unknown ──> wasm-bindgen│
-                                          │        │
-                                          ▼        ▼
-                                      Worker / Engine
-                                          │
-                              CPU state + indexed RAM bytes
-                                          │
-                       React inspectors + Canvas + local palette
-```
+## From C to a pixel
 
-The shipped browser entry point uses the actual ELF bytes, line JSON and indexed palette. The original raster `programs/harbor.bin` is a test oracle. The UI never imports it. The [portable build](../scripts/portable.mjs) embeds the Vite entries and local notices into `dist/PixelTrace.html`. Playwright opens this file with the browser context offline.
+[harbor.py](../scripts/harbor.py) generates a C array, a 256-color RGB palette and a raw copy of the raster. Only the tests read [the raw copy](../programs/harbor.bin). The browser gets the source pixels from the ELF and draws from the emulated framebuffer.
 
-### Firmware
+[Startup](../firmware/start.S) sets the stack pointer, calls `main` and executes EBREAK on return. [harbor.c](../firmware/harbor.c) reads the aligned volatile `stride` once. It rejects values outside 1–128, so the largest offset the loop can write is `95 × 128 + 127 = 12,287`.
 
-[The generator](../scripts/harbor.py) draws on a 128 × 96 integer grid with a seeded random number generator and a fixed table of 256 distinct RGB values. It emits the C initializer, raw raster and palette. The C code reads an aligned volatile word into `pitch` exactly once. It rejects values outside 1–128 before the first store. The maximum destination offset is `95 × 128 + 127 = 12,287`. BSS supplies initial zeros without a clear loop. The second program writes one byte twice independently of the harbor.
+### Memory layout of `harbor.elf`
 
-The [build script](../scripts/build_examples.py) compiles for `riscv32-unknown-elf` with `-march=rv32i -mabi=ilp32 -ffreestanding -nostdlib -g -gdwarf-4 -O1 -mno-relax -msmall-data-limit=0 -fno-unroll-loops`. LLD links directly through [link.ld](../firmware/link.ld) with relaxation disabled. The compiler's target integer definitions supply a [minimal freestanding header](../firmware/stdint.h). [Startup](../firmware/start.S) establishes the stack, calls `main` and stops with EBREAK.
-
-### Loading and source locations
-
-[elf.rs](../core/elf.rs) accepts ELF32 little-endian RISC-V executables. It checks header widths, table spans, file lengths, checked address sums, alignment, segment overlap, RAM extents and executable entry placement. For each `PT_LOAD` it copies `p_filesz` bytes at `p_vaddr` and zeros the remainder up to `p_memsz`. The loader reads the executable section containing the entry and the symbol/string tables, including each relevant symbol's size and section extent. It requires a writable `framebuffer`. The `stride` and `harbor` symbols are optional. The runtime models flat RAM, without an MMU or hardware page protection.
-
-| Region in the shipped harbor ELF | Address | Size |
+| Symbol or region | Address | Size |
 | --- | --- | ---: |
-| Entry and instructions | `0x1000` | 120 B |
-| Constant raster | `0x1078` | 12,288 B |
-| Volatile stride | `0x8000` | 4 B |
-| Framebuffer | `0x10000`–`0x12FFF` | 12,288 B |
-| Initial SP, one past the top of RAM | `0x20000` | Stack grows down |
+| `_start` and code | `0x1000` | 120 B |
+| `harbor` | `0x1078` | 12,288 B |
+| `stride` | `0x8000` | 4 B |
+| `framebuffer` | `0x10000`–`0x12FFF` | 12,288 B |
+| Initial stack pointer | `0x20000` | One byte past RAM |
 
-The Python build walks each compilation unit's line program using pyelftools. It closes a row at the next address, resets on `end_sequence` and skips line zero and empty ranges. The resulting intervals are half-open. This follows the [DWARF 4 line number program, section 6.2](https://dwarfstd.org/doc/DWARF4.pdf). Only rows for the displayed C file are retained. Rust verifies the ELF SHA-256, row extents and source line bounds. A missing or mismatched map leaves the assembly view available. Some optimized instructions and startup code have no C location. The hash identifies the binary version associated with the map.
+[The ELF loader](../core/elf.rs) checks the format, table bounds, alignment, segment extents, overlap and entry point before execution. Each `PT_LOAD` segment contributes `p_filesz` bytes at `p_vaddr`. The loader zeroes the rest up to `p_memsz`, so the framebuffer starts blank without any CPU stores.
+
+The loader finds the symbols in the ELF symbol table and checks their extents against the sections and segments. Only `framebuffer` is required. [repeat.c](../firmware/repeat.c) has no image array or stride variable.
+
+### Reading the two source columns
+
+The C line and the image coordinates in **Write history** come from different places.
+
+- **C line.** [build_examples.py](../scripts/build_examples.py) reads the [DWARF 4 line program, section 6.2](https://dwarfstd.org/doc/DWARF4.pdf) with pyelftools. Each row covers the range from its address up to the next address. `end_sequence` closes the range. The script skips line zero and empty ranges. Rust checks the ELF SHA-256, address ranges and line numbers. If the map is missing or stale, the debugger shows assembly alone.
+- **Image coordinates.** The harbor loop reads one source byte before each store. If the preceding data access was a read inside `harbor`, the debugger converts its offset to an (x, y) pair. This is specific to that loop. The debugger does not infer data dependencies across arbitrary instructions.
+
+The yellow row shows the instruction selected for inspection. The footer shows the live PC. After **Jump to write**, the machine has already executed the selected store, so its PC is usually four bytes ahead.
 
 ## Instruction support
 
-The base ISA follows the [RV32I integer instruction definitions](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html). [isa.rs](../core/isa.rs) reconstructs I, S, B, U and J immediates and validates opcode fields. The same decoded operation drives the assembly text and the [interpreter](../core/cpu.rs).
+[isa.rs](../core/isa.rs) decodes each instruction for both the [interpreter](../core/cpu.rs) and the assembly listing. The table covers the 40 instructions in the [RV32I base integer ISA](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html).
 
-| Family | Implemented operations | Behavior |
+| Family | Instructions | Execution details |
 | --- | --- | --- |
-| Upper immediate | LUI, AUIPC | High 20 bits, or PC plus the shifted immediate |
-| Jump | JAL, JALR | Link is old PC + 4. JALR clears target bit 0 before the alignment check. |
-| Branch | BEQ, BNE, BLT, BGE, BLTU, BGEU | Signed and unsigned comparisons, target checked only if taken |
-| Load | LB, LH, LW, LBU, LHU | Little-endian 1/2/4-byte reads. LB and LH sign-extend. Loads into x0 can still fault. |
-| Store | SB, SH, SW | Low 8/16/32 bits, validated before mutation |
-| Immediate ALU | ADDI, SLTI, SLTIU, XORI, ORI, ANDI, SLLI, SRLI, SRAI | Signed 12-bit immediates for ordinary operands, five-bit shift amounts |
-| Register ALU | ADD, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND | Wrapping arithmetic, low five shift bits, arithmetic and logical right shifts |
-| Ordering | FENCE | Advances PC. The single synchronous core has no pending stores or independent device queues. |
-| Environment | ECALL, EBREAK | Record distinct reversible stops with the offending PC retained |
+| Upper immediate | LUI, AUIPC | Shift the immediate left by 12. AUIPC adds the old PC. |
+| Jump | JAL, JALR | Save PC + 4. JALR clears target bit 0 before checking alignment. |
+| Branch | BEQ, BNE, BLT, BGE, BLTU, BGEU | Check target alignment only for taken branches. |
+| Load | LB, LH, LW, LBU, LHU | Little-endian reads. LB and LH sign-extend. A load into x0 can still fault. |
+| Store | SB, SH, SW | Write the low 8, 16 or 32 bits after validating the whole access. |
+| Immediate ALU | ADDI, SLTI, SLTIU, XORI, ORI, ANDI, SLLI, SRLI, SRAI | Sign-extend 12-bit operands. Shifts use five bits. |
+| Register ALU | ADD, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND | Arithmetic wraps at 32 bits. Shifts use the low five bits. |
+| Ordering | FENCE | Advance the PC. Memory accesses already complete in order on this single core. |
+| Environment | ECALL, EBREAK | Halt with distinct stop reasons and retain the PC. |
 
-The 40 base operations are implemented. The model excludes M, A, C, F, Zicsr, Zifencei, traps into guest software, privileged modes and OS facilities. Fetch and taken control transfers require four-byte alignment. Halfwords and words require natural alignment. An illegal word, bad alignment or out-of-RAM access records a stop, leaves the failed instruction's register and memory effects uncommitted and can be undone. A valid aligned jump outside RAM faults on the following fetch.
+The core requires naturally aligned data and four-byte instruction alignment. A failed instruction leaves registers and RAM unchanged. A jump to an aligned address outside RAM succeeds, then the next fetch faults. **Back** also works on a fault.
 
-## Time, memory and branches
+RAM is flat. There is no MMU, operating system, privileged execution, device timing or support for M, A, C, F, Zicsr or Zifencei.
 
-A branch has an append-only event array, a cursor, a live machine, checkpoints and one sorted event ID list per framebuffer byte. Event IDs start at one and are scoped to a branch. Cursor zero means the loaded, unexecuted machine. An event is a CPU step, including a stop attempt, or a timestamped debugger patch.
+## Rewinding a write
 
-- A delta records the old PC, instruction word, old stop, optional destination register and old value, and an optional memory access. The access contains direction, address, width and old/new bytes packed into 32-bit words. Fetch is separate from data access. An unchanged CPU store is still an event.
-- On append, the event ID goes into every covered pixel list. The address, width and event ID determine the affected history entries. Loading the ELF and user patches never enter these lists. Frame metrics count byte hits. A four-byte store to four pixels contributes one hit to each.
-- History queries use a binary search for the prefix ending at the cursor. Back restores the saved bytes, register, PC and stop, then exposes the earlier history prefix. It takes constant work per instruction. The recorded future stays available.
-- [Trace::seek](../core/trace.rs) directly undoes up to 64 nearby backward events. For long jumps it restores a checkpoint at a multiple of 4,096, or reuses a closer forward starting state. It re-executes at most 4,095 events with no new index entries. Debug builds check each replayed delta against its original. Patches replay in the same order as CPU events.
-- A fork copies the prefix, its checkpoints and visible pixel lists, then appends one RAM patch and executes forward. A fork therefore costs space proportional to the copied prefix. There is one immutable original execution and one replaceable experiment. Their cursors can move independently. Reloading the page discards both.
-- At 250,000 events the trace stops explicitly. The limit counts patches and terminal events. One instruction breakpoint stops **before** fetch. One byte watchpoint stops **after** a CPU store overlapping the watched address. RAM patches never trigger it.
+[Trace](../core/trace.rs) numbers events from one. At cursor zero the ELF is loaded and no instruction has run. Each event records a CPU step, a stop or a RAM patch.
 
-The worker starts with batches of 4,096 events, then uses interactive batches of 768 with yields so pause messages can run. The worker sends snapshots at batch boundaries. The CPU remains deterministic regardless of the browser's timer resolution. The initial run reaches EBREAK before the first visible frame.
+In the bundled program the index for framebuffer byte `0x1203F` contains `[41935, 41945]`. Move the cursor to 41944 and a binary search returns only the first entry. The next step can reuse the recorded event without appending the same ID a second time.
 
-### Which instruction is highlighted?
+A delta stores the old PC, instruction word, previous stop and any overwritten register value. A data access records its direction, address, width and the old and new bytes. Each store enters the index of every framebuffer byte it covers, even if the value stays the same. ELF loading and debugger edits never count as CPU writes.
 
-Selecting a pixel focuses the latest visible store. **Jump to write** applies events through that exact store. The yellow row names the executed instruction and the footer shows the machine's next PC. Dismiss the focus tag to view the current PC. **Find stride read** finds the first recorded data read covering the address of `stride` and moves immediately after it. **Before load** seeks to the preceding event. These operations deliberately answer different questions.
+| Operation | Work performed |
+| --- | --- |
+| Back | Restore one delta and decrement the cursor. No RAM copy. |
+| Seek | Undo up to 64 nearby events directly. For longer jumps use the closest preceding checkpoint or the current machine if closer. Checkpoints are 4,096 events apart, so replay takes at most 4,095 steps. |
+| Fork & run | Copy the visible trace, checkpoints and pixel indexes. Record the edit as a reversible event and continue in the experiment. |
 
-The source coordinate on each history row is the preceding data read when it falls inside the ELF's `harbor` array. The shipped loop performs one source load per store. This association describes that loop and does not perform general data-flow or root-cause analysis. The C location comes independently from the PC table.
+Each branch has a 250,000-event limit. A second experiment replaces the first. A reload clears both. The initial run uses batches of 4,096 events and displays the frame at EBREAK. Interactive runs use batches of 768, yielding between them for pause requests.
 
-### Native measurement
+Click the gutter to break before an instruction. **Watchpoint** stops after a CPU store touches the selected byte. **Find stride read** searches the recorded accesses for the first read covering the ELF symbol. **Before load** moves back one event. The debugger supports one breakpoint and one watchpoint at a time.
 
-One run of `npm run bench` on 15 December 2026 used an AMD Ryzen 7 7435HS, Windows x64 build 26300.9974, Rust 1.100.1 x86_64-pc-windows-msvc, release profile with LTO, and the included ELF built by Clang 22.1.5. [The benchmark](../examples/measure.rs) uses `Instant` and consumes the restored machine via `black_box`.
+## Native measurement
 
-| Quantity | Measurement |
+`npm run bench` on 15 December 2026. AMD Ryzen 7 7435HS, Windows x64 build 26300.9974, Rust 1.100.1 (MSVC, release with LTO), Clang 22.1.5.
+
+| Original run | Result |
 | --- | ---: |
-| Executed steps including the terminal EBREAK | 61,938 |
-| Completed instructions before the stop | 61,937 |
-| Logical trace storage for the original run | 5,416,928 bytes |
-| Full undo by 61,938 successive Back operations, median of 101 | 119,900 ns |
-| Random seek, median of 1,001 deterministic targets | 26,500 ns |
+| Completed instructions | 61,937 |
+| Events including EBREAK | 61,938 |
+| Logical trace size | 5,416,928 bytes |
+| Full rewind using Back, median of 101 runs | 119.9 µs |
+| Random seek, median of 1,001 targets | 26.5 µs |
 
-The trace size sums initialized deltas, 16 checkpoint structures and RAM buffers, the pixel list headers and their initialized event IDs. The live machine, unused vector capacity, allocator overhead, ELF, UI and second branch are excluded. Full undo timing excludes the return to the end between trials. These numbers measure the native core. Browser rendering and Worker transport have separate costs.
+[The benchmark](../examples/measure.rs) times the native core with `Instant`. It excludes the return to the end between trials, worker messages and rendering. Trace size includes the initialized deltas, 16 checkpoints with their RAM buffers, the pixel list headers and their event IDs. It excludes spare capacity, allocator overhead, the live machine, the second branch and UI memory.
 
-## Verification
+## Rebuilding the binaries
 
-`cargo test --locked` exercises instruction families, traps, BSS, bad ELF spans, stale maps, sequential byte reads, undo, random seek equivalence, prefix visibility, patch timing, the trace cap and repeated and wide stores. [The Playwright suite](../tests/debugger.spec.ts) initializes another copy of the shipped WASM in Node, expands its frame through the palette and compares every RGBA byte with the offline canvas via SHA-256. It checks the corrected canvas against the raw source raster. Additional cases cover the late patch, breakpoint, watchpoint, pause, high-DPI resize, guide and second program.
+For Rust changes, match the CLI version to `Cargo.toml`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.114 --locked
+npm run wasm
+```
+
+For firmware changes, use Python 3.10+, Clang with RISC-V support and LLD. Set `CLANG` and `LD_LLD` if the tools are outside PATH.
+
+```sh
+python -m pip install -r scripts/requirements.txt
+npm run examples
+llvm-objdump -d -S -M no-aliases programs/harbor.elf
+```
+
+[The build script](../scripts/build_examples.py) targets `riscv32-unknown-elf` with `-march=rv32i -mabi=ilp32 -ffreestanding -nostdlib -g -gdwarf-4 -O1`. It disables loop unrolling, linker relaxation and small-data addressing. [link.ld](../firmware/link.ld) fixes the segment addresses. Changing the compiler may move individual instructions and alter the event numbers.
+
+If you already have the optional Windows tool cache in `.tools`, run `. .\scripts\local-tools.ps1` in PowerShell from the project root.
+
+## Checking a build
+
+Run `npm ci` once and install Chromium with `npx playwright install chromium` if needed. The [CI workflow](../.github/workflows/test.yml) checks the bundled files and a source rebuild.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+npm run verify
+npm run test:dev
+```
+
+`npm run verify` runs the Rust suite, type-checks the frontend, builds [the portable HTML](../scripts/portable.mjs) and runs [Playwright](../tests/debugger.spec.ts) offline. The tests compare the original canvas against a separate WASM execution and the patched canvas against the raw raster, hashing all RGBA bytes. `npm run test:dev` checks the worker through Vite on loopback.

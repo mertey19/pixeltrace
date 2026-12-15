@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  ArrowRight,
-  BookOpen,
   Box,
   ChevronDown,
   Compass,
@@ -24,6 +22,7 @@ import {
   type Write,
 } from './protocol'
 import { Code, type Mode } from './Code'
+import { Guide } from './Guide'
 import { Screen } from './Screen'
 import { Inspector, type Drawer } from './Inspector'
 import { Comparison } from './Compare'
@@ -74,21 +73,14 @@ function App() {
 }
 
 const help = [
-  ['Space', 'Run or pause. Run restarts a halted branch.'],
-  ['→ / ←', 'Step one event forward or back.'],
-  ['R', 'Reset the cursor to the start of this branch.'],
-  ['M / G', 'Toggle RAM or registers.'],
-  ['Arrow keys', 'Move a focused pixel selection.'],
-  ['Enter', 'Seek after editing the timeline event number.'],
-  ['Esc', 'Dismiss a dialog or exit the guide.'],
-]
-const prompts = [
-  'Select the marked pixel (63, 64) in the framebuffer.',
-  'Two stores reached this byte. Jump to either write to inspect the C line.',
-  'The store identifies the writer. Find the stride read to investigate the row spacing.',
-  'The CPU already loaded 127. Go back to just before the load.',
-  'Set the RAM value to 128, then fork and run. The original stays intact.',
-  'Compare the two frames. Toggle Pixel diff to see which colors changed.',
+  ['Space', 'Run or pause'],
+  ['← / →', 'Step back or forward'],
+  ['R', 'Rewind to the start'],
+  ['M', 'Show or hide RAM'],
+  ['G', 'Show or hide registers'],
+  ['Arrow keys', 'Move the selection when the canvas has focus'],
+  ['Enter', 'Jump to the event number you entered'],
+  ['Esc', 'Close the dialog or exit the guide'],
 ]
 type Props = { state: Snapshot; post: (cmd: Command) => void; error: string; dismiss: () => void }
 function DebuggerUI({ state: s, post, error, dismiss }: Props) {
@@ -96,7 +88,7 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
   const [drawer, setDrawer] = useState<Drawer>(null)
   const [address, editAddress] = useState(s.info.stride ?? s.info.screen + s.pixel)
   const [width, setWidth] = useState(s.info.stride !== null ? 4 : 1)
-  const [guide, setGuide] = useState(-1)
+  const [guiding, setGuiding] = useState(false)
   const [tab, setTab] = useState<'screen' | 'code'>('screen')
   const keys = useRef<HTMLDialogElement>(null)
   const comparing = !!s.comparison
@@ -114,7 +106,7 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
   function load(program: Program) {
     setDrawer(null)
     setTab('screen')
-    setGuide(-1)
+    setGuiding(false)
     setMode('write')
     post({ type: 'load', program })
   }
@@ -123,17 +115,14 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
       editAddress(s.info.stride ?? s.info.screen + s.pixel)
       setWidth(s.info.stride !== null ? 4 : 1)
     }
-    if (s.comparison && guide >= 0) setGuide(5)
-  }, [s.action, s.comparison, s.info, s.pixel, guide])
+  }, [s.action, s.info, s.pixel])
   function pick(pixel: number) {
     setMode('write')
-    if (guide === 0 && pixel === guidePixel) setGuide(1)
     post({ type: 'select', pixel })
   }
   function jump(w: Write) {
     setMode('write')
     setTab('code')
-    if (guide === 1) setGuide(2)
     post({ type: 'jump', time: w.id })
   }
   function find() {
@@ -142,7 +131,6 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
     setDrawer(null)
     editAddress(s.info.stride!)
     setWidth(4)
-    if (guide >= 0) setGuide(3)
     post({ type: 'find' })
   }
   function before() {
@@ -150,7 +138,6 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
     setDrawer('memory')
     editAddress(s.info.stride!)
     setWidth(4)
-    if (guide >= 0) setGuide(4)
     post({ type: 'before' })
   }
   function fork(value: number) {
@@ -162,15 +149,11 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
     setMode('write')
     setDrawer(null)
     setTab('screen')
-    setGuide(-1)
+    setGuiding(false)
     post({ type: 'switch', branch })
     post({ type: 'seek', time: 0xffffffff })
   }
-  function demo() {
-    if (guide >= 0) {
-      setGuide(-1)
-      return
-    }
+  function startGuide() {
     if (s.program !== 'harbor') load('harbor')
     else {
       post({ type: 'switch', branch: 'Original' })
@@ -178,7 +161,7 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
       post({ type: 'points', brk: null, watch: null })
       post({ type: 'select', pixel: guidePixel })
     }
-    setGuide(0)
+    setGuiding(true)
     setMode('write')
     setDrawer(null)
     setTab('screen')
@@ -191,7 +174,7 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
     function shortcut(e: KeyboardEvent) {
       if (e.ctrlKey || e.metaKey || e.altKey || keys.current?.open) return
       if (e.key === 'Escape') {
-        setGuide(-1)
+        setGuiding(false)
         return
       }
       if (comparing || (e.target as HTMLElement).closest('input,select,textarea,dialog')) return
@@ -209,7 +192,7 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
     return () => window.removeEventListener('keydown', shortcut)
   })
   return (
-    <div className={'app' + (guide >= 0 ? ' guiding' : '')}>
+    <div className={'app' + (guiding ? ' guiding' : '')}>
       <header className={comparing ? 'comparing' : ''}>
         <Logo />
         <div className="divider" />
@@ -262,9 +245,13 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
           >
             <Keyboard />
           </button>
-          <button className="guided" aria-pressed={guide >= 0} onClick={demo}>
+          <button
+            className="guided"
+            aria-pressed={guiding}
+            onClick={guiding ? () => setGuiding(false) : startGuide}
+          >
             <Compass />
-            {guide >= 0 ? 'Exit guide' : 'Guided demo'}
+            {guiding ? 'Exit guide' : 'Guided demo'}
           </button>
         </div>
       </header>
@@ -276,32 +263,13 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
           </button>
         </div>
       )}
-      {guide >= 0 && (
-        <aside className="guide">
-          <BookOpen />
-          <strong>Step {guide + 1} / 6</strong>
-          <span>{prompts[guide]}</span>
-          {guide === 0 && (
-            <button onClick={() => pick(guidePixel)}>
-              Select pixel <ArrowRight />
-            </button>
-          )}
-          {guide === 1 && !!s.writes.length && (
-            <button onClick={() => jump(s.writes.at(-1)!)}>
-              Jump to write <ArrowRight />
-            </button>
-          )}
-          {guide === 2 && (
-            <button onClick={find}>
-              Find stride read <ArrowRight />
-            </button>
-          )}
-          {guide === 3 && (
-            <button onClick={before}>
-              Before load <ArrowRight />
-            </button>
-          )}
-        </aside>
+      {guiding && s.program === 'harbor' && (
+        <Guide
+          state={s}
+          mode={mode}
+          editingStride={drawer === 'memory' && address === s.info.stride && width === 4}
+          restart={startGuide}
+        />
       )}
       {s.comparison ? (
         <Comparison data={s.comparison} initial={s.pixel} close={close} />
@@ -331,7 +299,6 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
                 state={s}
                 drawer={drawer}
                 setDrawer={setDrawer}
-                send={send}
                 address={address}
                 setAddress={setAddress}
                 width={width}
@@ -362,8 +329,8 @@ function DebuggerUI({ state: s, post, error, dismiss }: Props) {
           </div>
         ))}
         <p>
-          Click the gutter beside an instruction to set a breakpoint. Watchpoint pauses after a store
-          touches the selected byte.
+          Click beside an assembly address to break before it runs. Use Watchpoint to pause after a write
+          to the selected pixel.
         </p>
       </dialog>
     </div>

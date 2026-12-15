@@ -73,8 +73,8 @@ export function Comparison({
               <dl className="metrics">
                 {Object.entries({
                   Writes: r.stats.writes,
-                  'Unique pixels': r.stats.unique,
-                  'Written twice or more': r.stats.overlaps,
+                  'Pixels written': r.stats.unique,
+                  'Multiple writes': r.stats.overlaps,
                   Untouched: r.stats.untouched,
                 }).map(([label, value]) => (
                   <div key={label}>
@@ -94,11 +94,11 @@ export function Comparison({
         {diff && (
           <span>
             <i />
-            Pink marks changed pixels on the experiment.
+            Changed pixels in pink
           </span>
         )}
         <span>
-          RAM patch at event #{fmt(patch.id)} · {patch.width} byte{patch.width === 1 ? '' : 's'}
+          Patch #{fmt(patch.id)} · {patch.width} byte{patch.width === 1 ? '' : 's'}
         </span>
       </div>
     </main>

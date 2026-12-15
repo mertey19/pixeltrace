@@ -185,13 +185,16 @@ export function Screen({ state: s, send, focus, pick, jump }: Props) {
         <div className="history-grid columns">
           <span>Event</span>
           <span>PC / instruction</span>
-          <span>Color index</span>
+          <span>Old → New</span>
           <span>Source</span>
           <span />
         </div>
         <div className="write-list">
           {!s.writes.length && (
-            <p className="empty">No CPU writes to this pixel by event #{fmt(s.time)}.</p>
+            <p className="empty">
+              No CPU writes to {hex(addr)}
+              {s.time === s.end ? ' in this run' : ` through event #${fmt(s.time)}`}.
+            </p>
           )}
           {s.writes.map((w) => (
             <button

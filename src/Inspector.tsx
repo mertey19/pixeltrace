@@ -1,12 +1,11 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronUp, CircuitBoard, GitFork, MemoryStick } from 'lucide-react'
-import { hex, type Command, type Snapshot } from './protocol'
+import { hex, type Snapshot } from './protocol'
 export type Drawer = 'registers' | 'memory' | null
 type Props = {
   state: Snapshot
   drawer: Drawer
   setDrawer: (v: Drawer) => void
-  send: (c: Command) => void
   address: number
   setAddress: (addr: number) => void
   width: number
@@ -202,10 +201,12 @@ function Memory({ state: s, address, setAddress, width, setWidth, fork }: Props)
       {(!valid || !aligned || location !== null) && (
         <small className="validation">
           {location !== null
-            ? 'Use Go to inspect this address.'
+            ? validLocation
+              ? 'Press Go to load this address.'
+              : `Enter an address from 0 to ${hex(s.info.ramSize - 1)}.`
             : !aligned
-              ? 'Select an aligned address.'
-              : 'Enter a value that fits the width.'}
+              ? `The address must be a multiple of ${width}.`
+              : `Enter a value from 0 to ${2 ** (width * 8) - 1}.`}
         </small>
       )}
     </div>

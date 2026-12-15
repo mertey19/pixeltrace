@@ -109,7 +109,6 @@ svg {
 button > svg,
 .bar svg,
 .time-header svg,
-.guide > svg,
 .program svg {
   width: 16px;
   height: 16px;
@@ -307,15 +306,26 @@ nav .run {
   font-size: 13px;
 }
 .guide strong,
-.guide > svg,
 .guide button {
   color: var(--mint);
   white-space: nowrap;
 }
 .guide button {
-  margin-left: auto;
+  margin-left: 6px;
   height: 28px;
   border-color: #3d766c;
+}
+.guide strong {
+  font: 550 12px var(--mono);
+  padding-right: 12px;
+  border-right: 1px solid #35504b;
+}
+.guide b {
+  color: #f3fffd;
+  font-weight: 620;
+}
+.guide span {
+  line-height: 1.55;
 }
 .guide[role='alert'] {
   background: #35252d;
