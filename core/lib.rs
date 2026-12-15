@@ -4,3 +4,4 @@ pub mod cpu;
 mod cpu_tests;
 pub mod elf;
 pub mod isa;
+pub mod trace;
