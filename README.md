@@ -4,7 +4,7 @@ PixelTrace is a browser debugger for RV32I programs. Click a pixel to find every
 
 ![The harbor running with a 127-byte stride. Two stores to pixel (63, 64) point to the same line in harbor.c.](docs/images/debugger.png)
 
-[Video](docs/media/PixelTrace.mp4) · [Architecture](docs/architecture.md) · [Türkçe demo](docs/demo.tr.md) · [Teknik notlar](docs/learn.tr.md)
+[Video](docs/media/PixelTrace.mp4) · [Demo walkthrough](docs/demo.md) · [Tracing a pixel](docs/learn.md) · [Architecture](docs/architecture.md)
 
 ## Run locally
 
