@@ -1,0 +1,67 @@
+{
+  "sha256": "e2cbdcc331e318c2e2646c5d5404197aa30d0619006cca5a11fd64b02d80a148",
+  "file": "harbor.c",
+  "source": "#include <stdint.h>\n\nenum { WIDTH = 128, HEIGHT = 96 };\n#include \"harbor.inc\"\n\n_Alignas(4) volatile uint32_t stride = 127;\n__attribute__((section(\".screen\")))\nvolatile uint8_t framebuffer[WIDTH * HEIGHT];\n\nint main(void) {\n    const uint32_t pitch = stride;\n    if (pitch == 0 || pitch > WIDTH) return 1;\n\n    const uint8_t *src = harbor;\n    uint32_t row = 0;\n    for (unsigned y = 0; y < HEIGHT; ++y) {\n        for (unsigned x = 0; x < WIDTH; ++x) {\n            framebuffer[row + x] = *src++;\n        }\n        row += pitch;\n    }\n    return 0;\n}\n",
+  "rows": [
+    [
+      4116,
+      4124,
+      11
+    ],
+    [
+      4124,
+      4136,
+      12
+    ],
+    [
+      4140,
+      4144,
+      23
+    ],
+    [
+      4168,
+      4176,
+      17
+    ],
+    [
+      4176,
+      4180,
+      18
+    ],
+    [
+      4180,
+      4184,
+      18
+    ],
+    [
+      4184,
+      4188,
+      18
+    ],
+    [
+      4188,
+      4192,
+      17
+    ],
+    [
+      4192,
+      4196,
+      17
+    ],
+    [
+      4196,
+      4200,
+      16
+    ],
+    [
+      4200,
+      4208,
+      16
+    ],
+    [
+      4212,
+      4216,
+      23
+    ]
+  ]
+}
