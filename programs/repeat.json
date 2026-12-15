@@ -1,0 +1,22 @@
+{
+  "sha256": "8b32893ad85e8a216c32fb28c7976078742c3a30f1f78e61d3000a0bc8c8afa9",
+  "file": "repeat.c",
+  "source": "#include <stdint.h>\n\n__attribute__((section(\".screen\")))\nvolatile uint8_t framebuffer[128 * 96];\n\nint main(void) {\n    framebuffer[17 * 128 + 42] = 255;\n    framebuffer[17 * 128 + 42] = 255;\n    return 0;\n}\n",
+  "rows": [
+    [
+      4116,
+      4128,
+      7
+    ],
+    [
+      4128,
+      4132,
+      8
+    ],
+    [
+      4132,
+      4140,
+      9
+    ]
+  ]
+}
