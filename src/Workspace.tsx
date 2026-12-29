@@ -99,12 +99,12 @@ function BranchList({ state: s, send, close }: Props) {
       </p>
       {s.hasFork && (
         <div className="choose-pair">
-          {ids.map((id, i) => (
+          {ids.map((id, index) => (
             <select
-              key={i}
+              key={index}
               value={id}
-              aria-label={i ? 'Right branch' : 'Left branch'}
-              onChange={(e) => setPair(ids.map((old, k) => (k === i ? e.target.value : old)))}
+              aria-label={index ? 'Right branch' : 'Left branch'}
+              onChange={(e) => setPair(ids.map((old, k) => (k === index ? e.target.value : old)))}
             >
               {s.branches.map((b) => (
                 <option key={b.id} value={b.id}>
